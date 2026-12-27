@@ -122,7 +122,7 @@ atomic UTF-8 save.
 ### Source/portable
 
 - Entry: `python main.py`
-- Default workspace: `./my library`
+- Default workspace: `./my nest`
 - User scripts use the current interpreter/virtual environment.
 
 ### AppImage/frozen

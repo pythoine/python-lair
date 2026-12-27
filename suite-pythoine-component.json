@@ -1,16 +1,16 @@
 {
   "id": "python-lair",
   "name": "Python Lair",
-  "description": "Python application and project utility.",
+  "description": "Python Lair 2 is a lightweight workspace for discovering, editing, organizing and launching standalone Python scripts. It includes folder dashboards, an embedded editor, process controls, direct folder imports, drag-and-drop organization, and asynchronous scanning for large libraries.",
   "component_kind": "extension",
   "extensions": [],
   "portable_command": [
     "main.py"
   ],
   "icon": "python_lair2/assets/icons/python-lair-2.png",
-  "version": "2.1.1",
+  "version": "2.1.3",
   "publisher": "brunonlinespace",
-  "repository": "https://github.com/brunonlinespace/python-lair",
+  "repository": "https://github.com/pythoine/python-lair",
   "desktop_id": "python-lair",
   "tagline": "Friendly. Fast. Focused.",
   "publisher_id": "brunonlinespace",
@@ -18,5 +18,22 @@
     "routing": false,
     "open": false,
     "create": false
+  },
+  "appstream_id": "io.github.brunonlinespace.python_lair",
+  "summary": "Lightweight Python IDE and script launcher for Linux",
+  "project_license": "GPL-3.0-or-later",
+  "metadata_license": "CC0-1.0",
+  "desktop_categories": [
+    "Development",
+    "IDE",
+    "Utility"
+  ],
+  "startup_wm_class": "python-lair-2",
+  "developer_name": "Bruno Machado",
+  "release_date": "2026-12-27",
+  "packaging_requirements": {
+    "runtime_resources": [
+      "python_lair2/LICENSE"
+    ]
   }
 }

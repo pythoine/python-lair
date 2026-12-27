@@ -21,5 +21,5 @@ APP_WINDOW_TITLE = APP_DISPLAY_NAME
 ORGANIZATION_NAME = "brunonlinespace"
 ORGANIZATION_DOMAIN = "github.com/brunonlinespace"
 
-GITHUB_URL = "https://github.com/brunonlinespace/python-lair"
+GITHUB_URL = "https://github.com/pythoine/python-lair"
 ISSUES_URL = f"{GITHUB_URL}/issues"

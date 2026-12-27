@@ -8,7 +8,7 @@ umask 022
 
 APP_NAME="Python Lair"
 APP_ID="python-lair"
-APP_VERSION="2.1.1"
+APP_VERSION="2.1.3"
 PUBLISHER_ID="brunonlinespace"
 SUITE_DESKTOP_ID="python-lair"
 APPSTREAM_ID="io.github.brunonlinespace.python_lair"
@@ -152,7 +152,7 @@ expected = {
     "component_kind": "extension",
     "desktop_id": expected_desktop,
     "publisher_id": "brunonlinespace",
-    "repository": "https://github.com/brunonlinespace/python-lair",
+    "repository": "https://github.com/pythoine/python-lair",
     "tagline": "Friendly. Fast. Focused.",
 }
 for key, value in expected.items():
@@ -181,7 +181,7 @@ expected = {
     "version": version,
     "publisher_id": publisher,
     "desktop_id": desktop_id,
-    "repository": "https://github.com/brunonlinespace/python-lair",
+    "repository": "https://github.com/pythoine/python-lair",
     "tagline": "Friendly. Fast. Focused.",
 }
 for key, value in expected.items():
@@ -258,8 +258,8 @@ assert text("launchable[@type='desktop-id']") == "python-lair-2.desktop"
 developer = root.find("developer[@id='io.github.brunonlinespace']")
 assert developer is not None and (developer.findtext("name") or "").strip() == "Bruno Machado"
 urls = {node.attrib.get("type"): (node.text or "").strip() for node in root.findall("url")}
-assert urls.get("homepage") == "https://github.com/brunonlinespace/python-lair"
-assert urls.get("bugtracker") == "https://github.com/brunonlinespace/python-lair/issues"
+assert urls.get("homepage") == "https://github.com/pythoine/python-lair"
+assert urls.get("bugtracker") == "https://github.com/pythoine/python-lair/issues"
 assert root.find("content_rating[@type='oars-1.1']") is not None
 binaries = {(node.text or "").strip() for node in root.findall("./provides/binary")}
 assert binaries == {"python-lair-2"}, binaries

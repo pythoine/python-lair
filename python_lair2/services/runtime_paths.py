@@ -100,7 +100,7 @@ class RuntimePaths:
         # its workspace beside main.py. Frozen/AppImage bundles must never use
         # their installation or mount directory as writable user storage.
         if not running_as_appimage and not running_frozen:
-            return launcher_root / "my library"
+            return launcher_root / "my nest"
 
         documents_location = QStandardPaths.writableLocation(
             QStandardPaths.StandardLocation.DocumentsLocation

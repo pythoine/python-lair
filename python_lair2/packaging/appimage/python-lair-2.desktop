@@ -11,4 +11,4 @@ Categories=Development;IDE;Utility;
 Keywords=Python;IDE;Editor;Launcher;Scripts;
 StartupNotify=true
 StartupWMClass=python-lair-2
-X-AppImage-Version=2.1.1
+X-AppImage-Version=2.1.3

@@ -1,4 +1,4 @@
-# Python Lair 2.1.1 Release Checklist
+# Python Lair 2.1.3 Release Checklist
 
 ## Static checks
 
@@ -9,7 +9,7 @@
 - [ ] `python -m python_lair2.tools.acceptance_route_check`
 - [ ] `python -m python_lair2.tools.terminal_force_stop_check`
 - [ ] `python -m python_lair2.tools.sort_check` in an environment with PyQt6
-- [ ] `python main.py --version` reports `Python Lair 2.1.1`
+- [ ] `python main.py --version` reports `Python Lair 2.1.3`
 
 ## Source smoke test
 
@@ -40,13 +40,13 @@
 - [ ] Stop and Force Stop close the managed session
 - [ ] Host editor, file manager, terminal, and browser open correctly
 - [ ] Tested on Fedora XFCE and KDE Plasma
-- [ ] `--appimage-extract-and-run --version` reports 2.1.1
+- [ ] `--appimage-extract-and-run --version` reports 2.1.3
 
 ## GitHub release
 
 - [ ] Review `git status` and ensure no workspace/user files are staged
 - [ ] Commit the public source
-- [ ] Tag `v2.1.1`
+- [ ] Tag `v2.1.3`
 - [ ] Build AppImage from the tagged commit
 - [ ] Upload AppImage and `.sha256` to a GitHub Release
 - [ ] Add screenshots, including the 2,640-script stress test

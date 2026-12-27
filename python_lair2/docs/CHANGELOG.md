@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.1.3] — 2026-12-27
+
+- Default source workspace renamed to `my nest`; existing configured locations are not migrated.
+- About author attribution and publisher hyperlink combined; redundant publisher URL line removed.
+- Incorporated supplied internal README update.
+
+## [2.1.2] — 2026-12-27
+
+- Aligned the complete source-checksum format, canonical launcher and application-owned distribution metadata with Universal AppImage Factory 10X-05 and Universal EXE Factory 8X-02.
+- Retained Suite Pythoine Extension identity, source layout, legacy Fedora packaging and native appearance.
+- Matched the Suite 1.4.0 catalogue repository URL in application-owned metadata and links; retained locked README links.
+- Explicitly select binary mode when reading raw bytes through Windows file descriptors.
+- Kept the public README locked apart from its version.
+
 ## [2.1.1] — 2026-11-03
 
 ### Publication and packaging

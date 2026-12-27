@@ -123,7 +123,7 @@ def _validate_path_entry(path_state: os.stat_result) -> None:
 def _open_read_only(path: Path, *, follow_symlinks: bool = True) -> int:
     # O_NONBLOCK prevents a raced symlink-to-FIFO or FIFO path from hanging the
     # GUI thread before fstat() can reject it. It has no effect on regular files.
-    flags = os.O_RDONLY
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
     flags |= getattr(os, "O_CLOEXEC", 0)
     flags |= getattr(os, "O_NONBLOCK", 0)
     flags |= getattr(os, "O_NOCTTY", 0)

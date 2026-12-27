@@ -14,7 +14,7 @@
 
 Python Lair 2 is a lightweight Python IDE and script launcher for Linux, built for organizing, browsing, editing, and running large personal collections of standalone Python scripts. It combines an ordinary-folder workspace, recursive navigation, List and Grid dashboards, focused source editing, and practical runtime controls while continuing to work directly with normal `.py` files.
 
-Current release: **2.1.1**
+Current release: **2.1.3**
 
 Repository: <https://github.com/brunonlinespace/python-lair>
 
@@ -141,13 +141,13 @@ Terminal sessions are tracked so Python Lair can reflect running state and stop 
 In AppImage mode, user scripts run with the host Python interpreter rather than the bundled application runtime. Override it when necessary with:
 
 ```bash
-PYTHON_LAIR_PYTHON=/path/to/python3 ./Python-Lair-2.1.1-x86_64.AppImage
+PYTHON_LAIR_PYTHON=/path/to/python3 ./Python-Lair-2.1.3-x86_64.AppImage
 ```
 
 A preferred external editor can likewise be supplied with:
 
 ```bash
-PYTHON_LAIR_EDITOR="kate" ./Python-Lair-2.1.1-x86_64.AppImage
+PYTHON_LAIR_EDITOR="kate" ./Python-Lair-2.1.3-x86_64.AppImage
 ```
 
 ## File safety and source fidelity
@@ -223,10 +223,10 @@ Fedora 43/44 build helpers are included in the source tree:
 Expected outputs include:
 
 ```text
-python_lair2/dist/Python-Lair-2.1.1-x86_64.AppImage
-python_lair2/dist/Python-Lair-2.1.1-x86_64.AppImage.sha256
-python_lair2/dist/Python-Lair-2.1.1-x86_64.build-info.txt
-python_lair2/dist/Python-Lair-2.1.1-x86_64.build-python-lock.txt
+python_lair2/dist/Python-Lair-2.1.3-x86_64.AppImage
+python_lair2/dist/Python-Lair-2.1.3-x86_64.AppImage.sha256
+python_lair2/dist/Python-Lair-2.1.3-x86_64.build-info.txt
+python_lair2/dist/Python-Lair-2.1.3-x86_64.build-python-lock.txt
 ```
 
 The builder supports native `x86_64` and `aarch64` Fedora hosts. Run the AppImage builder as the normal desktop user. The dependency helper may invoke `sudo dnf`; the builder itself should not normally be run with `sudo`.

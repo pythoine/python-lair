@@ -5,10 +5,10 @@ Use this file to restore project context in a future development session.
 ## Public identity
 
 - **Name:** Python Lair 2
-- **Public version:** 2.1.1
+- **Public version:** 2.1.3
 - **Window title:** Python Lair 2 — Lightweight Python IDE
 - **License:** GPL-3.0-or-later
-- **Repository:** https://github.com/brunonlinespace/python-lair
+- **Repository:** https://github.com/pythoine/python-lair
 - **Toolkit:** PyQt6
 - **Primary platform:** Linux
 - **Primary binary format:** AppImage, native x86_64/aarch64
@@ -59,7 +59,7 @@ main.py
      environment.
 
 2. **Application and user workspace are separate**
-   - Source default: `./my library`
+   - Source default: `./my nest`
    - AppImage default: `~/Documents/Python Lair Workspace`
    - AppImage contents are treated as read-only.
 
@@ -119,7 +119,7 @@ consolidated into the first public 2.0.0 release.
 Provide this file, `ARCHITECTURE.md`, `ROADMAP.md`, and the latest source tree,
 then say:
 
-> Continue Python Lair from public version 2.1.1. Read the project memory,
+> Continue Python Lair from public version 2.1.3. Read the project memory,
 > architecture, and roadmap before changing code. Preserve the documented
 > invariants and do not reintroduce known regressions.
 

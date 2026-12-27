@@ -1,3 +1,11 @@
+# Python Lair 2.1.3 — Targeted corrections
+
+Default source workspace: `my nest`. Existing configured locations remain unchanged. About attribution contains a clickable publisher name. The internal README incorporates the supplied link updates. No other application functionality was modified.
+
+# Python Lair 2.1.2 — Universal X-series source compatibility
+
+The same canonical source can be inspected by Universal AppImage Factory 10X-05 and Universal EXE Factory 8X-02 without application-specific profiles. Suite Pythoine retains the existing Extension identity and no generic document routing. The checksum manifest uses complete source-root-relative paths. The Suite 1.4.0 catalogue requires https://github.com/pythoine/python-lair, so application-owned metadata and links use that URL; the locked public README retains its old links. The legacy Fedora builder remains available and the public README changes only in version references. Windows raw-byte file reads explicitly request binary mode where available to preserve source CRLF and byte fidelity. Native Windows build and functional qualification remain separate; Linux-specific terminal, administrator and executable-permission workflows are not Windows-certified.
+
 # Python Lair 2.1.1 — locked GitHub README publication update
 
 Python Lair 2.1.1 is a publication/source-packaging release only. Application behavior is unchanged from 2.1.0.

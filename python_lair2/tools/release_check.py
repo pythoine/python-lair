@@ -13,12 +13,12 @@ import re
 import struct
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 SOURCE_ROOT = PACKAGE_ROOT.parent
 ROOT = SOURCE_ROOT
-EXPECTED_VERSION = "2.1.1"
+EXPECTED_VERSION = "2.1.3"
 ROOT_README_NORMALIZED_SHA256 = "1da51936525373da0cde8b9311556dce6529042e61ea08869b7eacfd3ee59b5d"
 
 # Generated build environments must never be treated as release source.
@@ -40,6 +40,7 @@ GENERATED_ROOT_NAMES = {
     ".mypy_cache",
     ".ruff_cache",
     "my library",
+    "my nest",
 }
 
 
@@ -233,7 +234,7 @@ def main() -> int:
         "version": EXPECTED_VERSION,
         "publisher_id": "brunonlinespace",
         "desktop_id": "io.github.brunonlinespace.python_lair",
-        "repository": "https://github.com/brunonlinespace/python-lair",
+        "repository": "https://github.com/pythoine/python-lair",
         "tagline": "Friendly. Fast. Focused.",
     }
     try:
@@ -273,10 +274,17 @@ def main() -> int:
         "icon": "python_lair2/assets/icons/python-lair-2.png",
         "publisher": "brunonlinespace",
         "publisher_id": "brunonlinespace",
-        "repository": "https://github.com/brunonlinespace/python-lair",
+        "repository": "https://github.com/pythoine/python-lair",
         "desktop_id": "python-lair",
         "tagline": "Friendly. Fast. Focused.",
         "capabilities": {"routing": False, "open": False, "create": False},
+        "appstream_id": "io.github.brunonlinespace.python_lair",
+        "project_license": "GPL-3.0-or-later",
+        "metadata_license": "CC0-1.0",
+        "desktop_categories": ["Development", "IDE", "Utility"],
+        "startup_wm_class": "python-lair-2",
+        "developer_name": "Bruno Machado",
+        "packaging_requirements": {"runtime_resources": ["python_lair2/LICENSE"]},
     }
     try:
         component_identity = json.loads(component_manifest.read_text(encoding="utf-8"))
@@ -295,7 +303,7 @@ def main() -> int:
     expected_probe = f"{expected_identity['name']} {EXPECTED_VERSION}"
     try:
         probe = subprocess.run(
-            [sys.executable, str(SOURCE_ROOT / "main.py"), "--version"],
+            [sys.executable, "-S", str(SOURCE_ROOT / "main.py"), "--version"],
             cwd=SOURCE_ROOT,
             text=True,
             capture_output=True,
@@ -341,7 +349,7 @@ def main() -> int:
         for fragment in (
             'APP_NAME="Python Lair"',
             'APP_ID="python-lair"',
-            'APP_VERSION="2.1.1"',
+            'APP_VERSION="2.1.3"',
             'PROJECT_MANIFEST="$PROGRAM_ROOT/python-lair.json"',
             'SOURCE_MANIFEST="$PROGRAM_ROOT/SOURCE_MANIFEST.sha256"',
             'COMPONENT_MANIFEST="$PROJECT_ROOT/suite-pythoine-component.json"',
@@ -528,16 +536,20 @@ def main() -> int:
             if not raw_line.strip():
                 continue
             try:
-                digest, relative = raw_line.split("  ./", 1)
+                digest, relative = raw_line.split("  ", 1)
             except ValueError:
                 errors.append("Invalid SOURCE_MANIFEST.sha256 line")
                 continue
-            relative_path = Path(relative)
+            relative_path = PurePosixPath(relative)
             if (
-                len(digest) != 64
+                re.fullmatch(r"[0-9a-f]{64}", digest) is None
                 or not relative
                 or relative_path.is_absolute()
-                or ".." in relative_path.parts
+                or relative_path.as_posix() != relative
+                or any(part in {"", ".", ".."} for part in relative.split("/"))
+                or "\\" in relative
+                or ":" in relative
+                or relative in manifest_entries
             ):
                 errors.append("Unsafe or invalid SOURCE_MANIFEST.sha256 entry")
                 continue

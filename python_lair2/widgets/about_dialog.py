@@ -96,9 +96,7 @@ class AboutDialog(QDialog):
             f"<a href='{GITHUB_URL}'>{GITHUB_URL}</a><br>"
             "Built with Python and PyQt6.<br>"
             f"<b>Configuration:</b> {configuration_path}<br><br>"
-            "Copyright © 2026 Bruno Machado<br>"
-            "[<a href='https://github.com/brunonlinespace/'>"
-            "https://github.com/brunonlinespace/</a>]<br>"
+            "Copyright © 2026 Bruno Machado (<a href='https://github.com/brunonlinespace/'>brunonlinespace</a>)<br>"
             "Licensed under the GNU General Public License v3 or later.",
             self,
         )

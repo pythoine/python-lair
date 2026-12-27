@@ -60,7 +60,7 @@ script. Unsaved prompts must preserve data when cancelled or closed via X.
 
 | ID | Area | Procedure | Expected result |
 |---|---|---|---|
-| SUP-01 | Source | Inspect `python_lair2/python-lair.json`. | Name `Python Lair`, ID `python-lair`, version `2.1.1`, publisher `brunonlinespace`, desktop ID `io.github.brunonlinespace.python_lair`. |
+| SUP-01 | Source | Inspect `python_lair2/python-lair.json`. | Name `Python Lair`, ID `python-lair`, version `2.1.3`, publisher `brunonlinespace`, desktop ID `io.github.brunonlinespace.python_lair`. |
 | SUP-02 | Source | Inspect extracted root. | Root contains locked `README.md`, `main.py`, `suite-pythoine-component.json`, and `python_lair2/`. |
 | SUP-03 | QA | Run `python3 python_lair2/tools/release_check.py`. | Identity and `SOURCE_MANIFEST.sha256` validation pass. |
 | SUP-04 | Build | Start Fedora AppImage build. | Builder rejects missing/mismatched identity/source manifests before venv/build work. |
@@ -70,8 +70,8 @@ script. Unsaved prompts must preserve data when cancelled or closed via X.
 
 | ID | Area | Procedure | Expected result |
 |---|---|---|---|
-| ID-01 | Portable | Run `python3 main.py --version` without importing PyQt6. | Exit 0; exact stdout is `Python Lair 2.1.1`. |
-| ID-02 | Package | Inspect `python_lair2/__init__.py`. | APP_NAME=`Python Lair`, APP_ID=`python-lair`, APP_VERSION=`2.1.1`, publisher/desktop IDs match the JSON manifest. |
+| ID-01 | Portable | Run `python3 main.py --version` without importing PyQt6. | Exit 0; exact stdout is `Python Lair 2.1.3`. |
+| ID-02 | Package | Inspect `python_lair2/__init__.py`. | APP_NAME=`Python Lair`, APP_ID=`python-lair`, APP_VERSION=`2.1.3`, publisher/desktop IDs match the JSON manifest. |
 | ID-03 | Branding | Launch normally and open About. | Visible product branding remains `Python Lair 2`; no Suite identity wording leaks into the GUI. |
 | ID-04 | Release gate | Run `python3 python_lair2/tools/release_check.py`. | Package identity, JSON identity, exact portable probe and source manifest all pass. |
 

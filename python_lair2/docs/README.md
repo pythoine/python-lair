@@ -42,7 +42,7 @@ python -m pip install -r python_lair2/requirements.txt
 python main.py
 ```
 
-Source mode uses `my library/` beside `main.py` as its default workspace. The
+Source mode uses `my nest/` beside `main.py` as its default workspace. The
 first-run assistant can choose a different folder.
 
 To show the assistant again:
@@ -62,8 +62,8 @@ python main.py --version
 Make the AppImage executable and run it:
 
 ```bash
-chmod +x Python-Lair-2.1.1-x86_64.AppImage
-./Python-Lair-2.1.1-x86_64.AppImage
+chmod +x Python-Lair-2.1.3-x86_64.AppImage
+./Python-Lair-2.1.3-x86_64.AppImage
 ```
 
 AppImage mode stores user scripts outside the read-only bundle. The recommended
@@ -73,13 +73,13 @@ The AppImage launches user scripts with the host `python3`, not its bundled
 application runtime. Override the interpreter when required:
 
 ```bash
-PYTHON_LAIR_PYTHON=/path/to/python3 ./Python-Lair-2.1.1-x86_64.AppImage
+PYTHON_LAIR_PYTHON=/path/to/python3 ./Python-Lair-2.1.3-x86_64.AppImage
 ```
 
 Force a particular graphical editor with:
 
 ```bash
-PYTHON_LAIR_EDITOR="kate" ./Python-Lair-2.1.1-x86_64.AppImage
+PYTHON_LAIR_EDITOR="kate" ./Python-Lair-2.1.3-x86_64.AppImage
 ```
 
 ## Core workflows
@@ -168,5 +168,7 @@ later (`GPL-3.0-or-later`). See `LICENSE`.
 
 ## Links
 
-- Repository: https://github.com/brunonlinespace/python-lair
-- Issues: https://github.com/brunonlinespace/python-lair/issues
+- Repository: https://github.com/pythoine/python-lair
+- Issues: https://github.com/pythoine/python-lair/issues
+- Suite Pythoine: https://github.com/pythoine/suite
+- Publisher: https://github.com/brunonlinespace
