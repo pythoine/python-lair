@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [[ $# -ne 1 ]]; then
-    echo "Usage: $0 /path/to/Python-Lair-2.1.3-<arch>.AppImage" >&2
+    echo "Usage: $0 /path/to/Python-Lair-2.2.1-<arch>.AppImage" >&2
     exit 2
 fi
 

@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import hashlib
+import errno
+import tempfile
 import os
 import shutil
 import stat
@@ -358,6 +360,191 @@ def rename_path_no_replace(source: Path, destination: Path) -> None:
         except OSError:
             pass
         raise
+
+
+def _stable_file_digest(path: Path, expected: FileState) -> str:
+    """Stream a digest without imposing the editor's size cap on file moves."""
+    if expected.is_symlink or current_file_state(path) != expected:
+        raise FileStateChangedError("The move source or destination changed.")
+    descriptor = _open_read_only(path, follow_symlinks=False)
+    try:
+        opened = _file_state(os.lstat(path), os.fstat(descriptor))
+        if opened != expected:
+            raise FileStateChangedError("The file changed before verification.")
+        digest = hashlib.sha256()
+        while chunk := os.read(descriptor, _READ_CHUNK_SIZE):
+            digest.update(chunk)
+        if _file_state(os.lstat(path), os.fstat(descriptor)) != expected:
+            raise FileStateChangedError("The file changed during verification.")
+    finally:
+        os.close(descriptor)
+    if current_file_state(path) != expected:
+        raise FileStateChangedError("The file changed after verification.")
+    return digest.hexdigest()
+
+
+def duplicate_regular_file(
+    source: Path,
+    destination: Path,
+    expected: FileState,
+    *,
+    editor_payload: bytes | None = None,
+    source_digest: str | None = None,
+) -> FileSnapshot:
+    """Stage a new duplicate without replacing any existing destination.
+
+    Saved-file copies stream in bounded chunks. Editor copies use the already
+    encoded, bounded buffer and verify the explicitly approved disk snapshot.
+    Both keep the source intact and verify the installed bytes.
+    """
+    if (expected.is_symlink or source == destination
+            or source.parent != destination.parent
+            or source.parent.resolve(strict=False) != source.parent
+            or current_file_state(source) != expected
+            or path_lexists(destination)):
+        raise FileStateChangedError("The duplicate source or destination changed.")
+    parent = destination.parent
+    directory = parent.stat()
+    directory_identity = (directory.st_dev, directory.st_ino)
+    descriptor, name = tempfile.mkstemp(prefix=".python-lair-duplicate-", dir=parent)
+    temporary = Path(name)
+    source_fd: int | None = None
+    try:
+        digest = hashlib.sha256()
+        source_fd = _open_read_only(source, follow_symlinks=False)
+        opened = os.fstat(source_fd)
+        if _file_state(os.lstat(source), opened) != expected:
+            raise FileStateChangedError("The source changed before duplication.")
+        with os.fdopen(descriptor, "wb") as target:
+            descriptor = None
+            if editor_payload is None:
+                while chunk := os.read(source_fd, _READ_CHUNK_SIZE):
+                    target.write(chunk)
+                    digest.update(chunk)
+            else:
+                target.write(editor_payload)
+                digest.update(editor_payload)
+            if hasattr(os, "fchmod"):
+                os.fchmod(target.fileno(), expected.target_mode & 0o7777)
+            else:
+                os.chmod(temporary, expected.target_mode & 0o7777)
+            target.flush()
+            if editor_payload is None:
+                # Preserve the saved-file copy's timestamps as well as mode.
+                os.utime(temporary, ns=(opened.st_atime_ns, expected.mtime_ns))
+            os.fsync(target.fileno())
+        if _file_state(os.lstat(source), os.fstat(source_fd)) != expected:
+            raise FileStateChangedError("The source changed during duplication.")
+        os.close(source_fd)
+        source_fd = None
+        wanted = digest.hexdigest()
+        staged = current_file_state(temporary)
+        if _stable_file_digest(temporary, staged) != wanted:
+            raise FileStateChangedError("The staged duplicate could not be verified.")
+        approved_digest = wanted if editor_payload is None else source_digest
+        if approved_digest is None or _stable_file_digest(source, expected) != approved_digest:
+            raise FileStateChangedError("The source changed before the duplicate was installed.")
+        directory = parent.stat()
+        if (parent.resolve(strict=False) != parent
+                or (directory.st_dev, directory.st_ino) != directory_identity):
+            raise FileStateChangedError("The destination folder was redirected.")
+        install_new_file_from_temp(temporary, destination)
+        installed = current_file_state(destination)
+        if _stable_file_digest(destination, installed) != wanted:
+            raise FileStateChangedError("The installed duplicate could not be verified; the source was retained.")
+        fsync_directory(parent)
+        return FileSnapshot(installed, wanted)
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+        if source_fd is not None:
+            os.close(source_fd)
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def move_regular_file(
+    source: Path,
+    destination: Path,
+    expected: FileState,
+    *,
+    replace_expected: FileState | None = None,
+) -> FileState | None:
+    """Move a verified regular file; return the verified copied state on EXDEV.
+
+    Replacement uses one atomic replace, never unlink-then-move. Cross-device
+    replacement is declined because a source unlink could fail after the old
+    destination was replaced. A new cross-device destination is staged, synced
+    and verified before the source is removed.
+    """
+    if expected.is_symlink or current_file_state(source) != expected:
+        raise FileStateChangedError("The source changed before moving.")
+    if replace_expected is not None:
+        if (replace_expected.is_symlink
+                or current_file_state(destination) != replace_expected):
+            raise FileStateChangedError("The destination changed before moving.")
+        try:
+            os.replace(source, destination)
+        except OSError as error:
+            if error.errno == errno.EXDEV:
+                raise OSError("Replacing across filesystems is not supported. "
+                              "Use Keep Both instead; neither file was changed.") from error
+            raise
+    else:
+        try:
+            rename_path_no_replace(source, destination)
+        except OSError as error:
+            if error.errno != errno.EXDEV:
+                raise
+            copied_state = _copy_across_devices(source, destination, expected)
+            fsync_directory(source.parent)
+            fsync_directory(destination.parent)
+            return copied_state
+    fsync_directory(source.parent)
+    fsync_directory(destination.parent)
+    return None
+
+
+def _copy_across_devices(source: Path, destination: Path, expected: FileState) -> FileState:
+    digest = _stable_file_digest(source, expected)
+    descriptor, name = tempfile.mkstemp(prefix=".python-lair-moving-", dir=destination.parent)
+    os.close(descriptor)
+    temporary = Path(name)
+    try:
+        shutil.copy2(source, temporary, follow_symlinks=False)
+        if temporary.is_symlink():
+            raise FileStateChangedError("The move source became a symbolic link.")
+        with temporary.open("rb") as stream:
+            os.fsync(stream.fileno())
+        staged = current_file_state(temporary)
+        if (_stable_file_digest(temporary, staged) != digest
+                or current_file_state(source) != expected):
+            raise FileStateChangedError("The source changed while copying; nothing was moved.")
+        install_new_file_from_temp(temporary, destination)
+        installed = current_file_state(destination)
+        if (_stable_file_digest(destination, installed) != digest
+                or _stable_file_digest(source, expected) != digest
+                or current_file_state(destination) != installed):
+            raise FileStateChangedError(
+                "The copied file could not be verified. The source was retained.")
+        fsync_directory(destination.parent)
+        if current_file_state(source) != expected or current_file_state(destination) != installed:
+            raise FileStateChangedError("A file changed before source removal. The source was retained.")
+        try:
+            source.unlink()
+        except OSError as error:
+            raise OSError("The destination copy was created, but the source could "
+                          "not be removed. Both paths were retained.") from error
+        return installed
+    finally:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            # A leftover staging file must not turn an already committed move
+            # into an apparent failure.
+            pass
 
 
 def toggle_executable_permission(

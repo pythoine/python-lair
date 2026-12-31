@@ -669,6 +669,9 @@ class ProcessManager(QObject):
         exit_code: int,
         exit_status: QProcess.ExitStatus,
     ) -> None:
+        if not self._is_current_process(path, process):
+            process.deleteLater()
+            return
         module = self.repository.get(path)
 
         # Drain anything written just before process exit.
@@ -726,7 +729,7 @@ class ProcessManager(QObject):
         is_stderr: bool,
     ) -> None:
         module = self.repository.get(path)
-        if module is None:
+        if module is None or not self._is_current_process(path, process):
             return
 
         raw = (
@@ -739,15 +742,15 @@ class ProcessManager(QObject):
             self.output_available.emit(module, text, is_stderr)
 
     def _on_module_removed(self, module: Module) -> None:
-        # ModuleStateStore also terminates removed processes. Calling stop first
-        # gives this manager a chance to update status consistently.
-        state = self.states.get(module.path)
+        # ModuleStateStore also terminates removed processes. Use the removed
+        # canonical key, never a replacement symlink's process.
+        state = self.states.get(module.path, exact=True)
         process = state.process if state is not None else None
         if process is not None and process.state() != QProcess.ProcessState.NotRunning:
             process.terminate()
 
     def _is_current_process(self, path: Path, process: QProcess) -> bool:
-        state = self.states.get(path)
+        state = self.states.get(path, exact=True)
         return state is not None and state.process is process
 
     @staticmethod

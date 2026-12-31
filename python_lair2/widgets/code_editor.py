@@ -51,6 +51,8 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import QApplication, QPlainTextEdit, QTextEdit, QWidget
 
+from python_lair2.utf16_positions import Utf16Offsets, utf16_length
+
 
 @dataclass(frozen=True, slots=True)
 class HighlightRule:
@@ -143,13 +145,18 @@ class SourceHighlighter(QSyntaxHighlighter):
         return text_format
 
     def _apply_rules(self, text: str, rules: tuple[HighlightRule, ...]) -> None:
+        offsets = Utf16Offsets(text)
         for rule in rules:
             for match in rule.pattern.finditer(text):
                 if match.lastindex:
                     start, end = match.span(match.lastindex)
                 else:
                     start, end = match.span()
-                self.setFormat(start, end - start, rule.text_format)
+                self.setFormat(
+                    offsets.to_qt(start),
+                    offsets.to_qt(end) - offsets.to_qt(start),
+                    rule.text_format,
+                )
 
 
 class PythonHighlighter(SourceHighlighter):
@@ -230,6 +237,15 @@ class PythonHighlighter(SourceHighlighter):
 
     def highlightBlock(self, text: str) -> None:  # noqa: N802 - Qt API name
         self._apply_rules(text, self._rules)
+        offsets = Utf16Offsets(text)
+
+        def mark_string(start: int, end: int) -> None:
+            self.setFormat(
+                offsets.to_qt(start),
+                offsets.to_qt(end) - offsets.to_qt(start),
+                self._multiline_string_format,
+            )
+
         self.setCurrentBlockState(0)
 
         # State 1 = triple single-quoted string; state 2 = triple double-quoted.
@@ -257,27 +273,19 @@ class PythonHighlighter(SourceHighlighter):
             start += 3
             end_match = delimiter.search(text, start)
             if end_match is None:
-                self.setFormat(
-                    start - 3,
-                    len(text) - start + 3,
-                    self._multiline_string_format,
-                )
+                mark_string(start - 3, len(text))
                 self.setCurrentBlockState(state)
                 return
-            self.setFormat(
-                start - 3,
-                end_match.end() - start + 3,
-                self._multiline_string_format,
-            )
+            mark_string(start - 3, end_match.end())
             return
 
         state = 1 if delimiter is self._triple_single else 2
         end_match = delimiter.search(text, start)
         if end_match is None:
-            self.setFormat(0, len(text), self._multiline_string_format)
+            mark_string(0, len(text))
             self.setCurrentBlockState(state)
         else:
-            self.setFormat(0, end_match.end(), self._multiline_string_format)
+            mark_string(0, end_match.end())
 
 
 class LineNumberArea(QWidget):
@@ -454,6 +462,10 @@ class CodeEditor(QPlainTextEdit):
         modifiers = event.modifiers()
         key = event.key()
 
+        if modifiers == Qt.KeyboardModifier.ControlModifier and key == Qt.Key.Key_G:
+            self.go_to_line_requested.emit()
+            return
+
         if key == Qt.Key.Key_Insert and modifiers in (
             Qt.KeyboardModifier.NoModifier,
             Qt.KeyboardModifier.KeypadModifier,
@@ -478,10 +490,6 @@ class CodeEditor(QPlainTextEdit):
 
         if modifiers == Qt.KeyboardModifier.ControlModifier and key == Qt.Key.Key_D:
             self.duplicate_current_line_or_selection()
-            return
-
-        if modifiers == Qt.KeyboardModifier.ControlModifier and key == Qt.Key.Key_G:
-            self.go_to_line_requested.emit()
             return
 
         if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
@@ -517,6 +525,11 @@ class CodeEditor(QPlainTextEdit):
                 return True
         if event.modifiers() == Qt.KeyboardModifier.ControlModifier and key in (
             Qt.Key.Key_D, Qt.Key.Key_Slash,
+        ):
+            return True
+        if (
+            event.modifiers() == (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+            and key == Qt.Key.Key_K
         ):
             return True
         text = event.text()
@@ -569,7 +582,7 @@ class CodeEditor(QPlainTextEdit):
         cursor = self.textCursor()
         document_length = max(0, self.document().characterCount() - 1)
         selected_length = abs(cursor.selectionEnd() - cursor.selectionStart())
-        resulting_length = document_length - selected_length + len(text)
+        resulting_length = document_length - selected_length + utf16_length(text)
         if resulting_length > self.MAX_DOCUMENT_CHARACTERS:
             self.paste_rejected.emit(
                 "The paste would exceed Python Lair's document safety limit."
@@ -645,7 +658,7 @@ class CodeEditor(QPlainTextEdit):
         if self.isReadOnly():
             self.view_only_edit_attempt.emit()
             return False
-        if len(text) > self.MAX_DOCUMENT_CHARACTERS:
+        if utf16_length(text) > self.MAX_DOCUMENT_CHARACTERS:
             self.paste_rejected.emit(
                 "The replacement would exceed Python Lair's document safety limit."
             )
@@ -670,6 +683,24 @@ class CodeEditor(QPlainTextEdit):
         self.document().setModified(True)
         self._schedule_decoration_refresh()
         return True
+
+    def undo(self) -> None:
+        if self.isReadOnly():
+            self.view_only_edit_attempt.emit()
+            return
+        super().undo()
+
+    def redo(self) -> None:
+        if self.isReadOnly():
+            self.view_only_edit_attempt.emit()
+            return
+        super().redo()
+
+    def cut(self) -> None:
+        if self.isReadOnly():
+            self.view_only_edit_attempt.emit()
+            return
+        super().cut()
 
     def paste_safely(self) -> None:
         """Route programmatic Paste through the guarded MIME handler."""
@@ -747,6 +778,50 @@ class CodeEditor(QPlainTextEdit):
 
         cursor.endEditBlock()
 
+    def delete_current_line_or_selection_lines(self) -> None:
+        """Delete the current line, or every complete line touched by a selection."""
+        if self.isReadOnly():
+            self.view_only_edit_attempt.emit()
+            return
+
+        cursor = self.textCursor()
+        document = self.document()
+        if cursor.hasSelection():
+            start = min(cursor.selectionStart(), cursor.selectionEnd())
+            end = max(cursor.selectionStart(), cursor.selectionEnd())
+            start_block = document.findBlock(start)
+            # A selection ending exactly at the start of the next block should
+            # not unexpectedly delete that next line.
+            end_probe = max(start, end - 1)
+            end_block = document.findBlock(end_probe)
+        else:
+            start_block = cursor.block()
+            end_block = start_block
+
+        if not start_block.isValid() or not end_block.isValid():
+            return
+
+        start_pos = start_block.position()
+        next_block = end_block.next()
+        if next_block.isValid():
+            end_pos = next_block.position()
+        else:
+            # Last line: include the preceding paragraph separator when there
+            # is one, so deleting the last line does not leave a blank tail.
+            end_pos = max(0, document.characterCount() - 1)
+            if start_pos > 0:
+                start_pos -= 1
+
+        edit = QTextCursor(document)
+        edit.beginEditBlock()
+        edit.setPosition(start_pos)
+        edit.setPosition(end_pos, QTextCursor.MoveMode.KeepAnchor)
+        edit.removeSelectedText()
+        edit.endEditBlock()
+        self.setTextCursor(edit)
+        self.setFocus()
+
+
     def duplicate_current_line_or_selection(self) -> None:
         """Duplicate selection/current line within the document safety limit."""
         if self.isReadOnly():
@@ -765,7 +840,7 @@ class CodeEditor(QPlainTextEdit):
             addition_text = "\n" + probe.selectedText()
 
         document_length = max(0, self.document().characterCount() - 1)
-        if document_length + len(addition_text) > self.MAX_DOCUMENT_CHARACTERS:
+        if document_length + utf16_length(addition_text) > self.MAX_DOCUMENT_CHARACTERS:
             self.paste_rejected.emit(
                 "Duplicating this text would exceed Python Lair's document safety limit."
             )
@@ -971,7 +1046,9 @@ class CodeEditor(QPlainTextEdit):
         cursor = self.textCursor()
         current_line = cursor.block().text()
         leading = current_line[: len(current_line) - len(current_line.lstrip())]
-        before_cursor = current_line[: cursor.positionInBlock()].rstrip()
+        # positionInBlock() is UTF-16; Python string slices are code points.
+        python_position = Utf16Offsets(current_line).to_python(cursor.positionInBlock())
+        before_cursor = current_line[:python_position].rstrip()
 
         if before_cursor.endswith(":"):
             leading += " " * self._tab_width_spaces

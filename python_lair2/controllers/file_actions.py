@@ -27,9 +27,10 @@ allow those widgets to update only the affected module.
 from __future__ import annotations
 
 import shutil
+import stat
 from pathlib import Path
 
-from PyQt6.QtCore import QObject, QProcess, pyqtSignal
+from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtWidgets import QInputDialog, QMessageBox, QWidget
 
 from python_lair2.controllers.editor_manager import EditorManager
@@ -38,10 +39,13 @@ from python_lair2.models.module_repository import ModuleRepository
 from python_lair2.models.module_state_store import ModuleStateStore
 from python_lair2.services.filesystem_watcher import FilesystemWatcher
 from python_lair2.services.file_io import (
+    FileSnapshot,
     FileStateChangedError,
     current_file_state,
+    duplicate_regular_file,
     fsync_directory,
-    path_identity_matches,
+    move_regular_file,
+    read_regular_file,
     path_lexists,
     rename_path_no_replace,
     toggle_executable_permission,
@@ -81,109 +85,64 @@ class FileActionsController(QObject):
         self.parent_widget = parent_widget
         self._move_in_progress = False
 
+
     def rename_module(self, module: Module) -> bool:
-        """Prompt for and safely apply a new Python filename."""
+        """Rename a script without closing or discarding its editor."""
         stored = self.repository.get(module.path)
-        if stored is None:
+        if stored is not module:
             self._warn("Rename Failed", "The selected script no longer exists.")
             return False
-
-        if not self._prepare_open_editor(stored):
-            return False
-
+        old_path = stored.path
         new_name, accepted = QInputDialog.getText(
-            self.parent_widget,
-            "Rename Script",
-            "Enter the new filename:",
+            self.parent_widget, "Rename Script", "Enter the new filename:",
             text=stored.filename,
         )
         if not accepted:
             return False
-
-        normalized_name = self._normalise_script_name(new_name)
-        if normalized_name is None:
+        new_name = self._normalise_script_name(new_name)
+        if new_name is None:
             return False
-        new_name = normalized_name
         if new_name == stored.filename:
             return True
-
-        old_path = stored.path
         new_path = old_path.with_name(new_name)
-        if path_lexists(new_path):
-            self._warn(
-                "Rename Failed",
-                f"A file named '{new_name}' already exists in this folder.",
-            )
+        if path_lexists(new_path) or self.repository.contains(new_path):
+            self._warn("Rename Failed", f"A file named '{new_name}' already exists in this folder.")
             return False
-
+        if self._module_is_running(stored):
+            self._warn("Script Is Running", "Stop the script before renaming it.")
+            return False
         try:
-            expected_state = current_file_state(old_path)
-        except OSError as error:
-            self._error("Rename Failed", f"Could not verify the script:\n\n{error}")
-            return False
-
-        state = self.states.get(old_path)
-        process = state.process if state is not None else None
-        if process is not None and process.state() != QProcess.ProcessState.NotRunning:
-            self._warn(
-                "Script Is Running",
-                "Stop the script before renaming it.",
-            )
-            return False
-
-        try:
-            if current_file_state(old_path) != expected_state:
-                raise FileStateChangedError(
-                    "The script changed before it could be renamed."
-                )
+            expected, before = self._operation_source(stored, old_path)
+            if self._regular_state(old_path) != expected:
+                raise FileStateChangedError("The script changed before renaming.")
             rename_path_no_replace(old_path, new_path)
             fsync_directory(new_path.parent)
-            stat_result = new_path.stat()
-        except FileStateChangedError as error:
-            self._warn("Rename Cancelled", str(error))
-            return False
         except OSError as error:
-            self._error("Rename Failed", f"Could not rename the script:\n\n{error}")
+            self._warn("Rename Failed", str(error))
             return False
-
-        self.repository.move_path(
-            old_path,
-            new_path,
-            filename=new_path.name,
-            display_name=self._display_name(new_path),
-            folder=self._relative_folder(new_path),
-            modified=stat_result.st_mtime,
-            size=stat_result.st_size,
-            executable=bool(stat_result.st_mode & 0o111),
-        )
-        page = state.editor_page if state is not None else None
-        if page is not None:
-            page.module = stored
-            page._refresh_header()
-
-        self._request_rescan()
+        self._migrate_module(stored, old_path, new_path, before)
+        self._request_rescan(invalidate_running=True)
         self.module_renamed.emit(stored, old_path)
         self.status_message.emit(f"Renamed {old_path.name} to {new_name}")
         return True
 
+
     def remove_module(self, module: Module) -> bool:
-        """Confirm and permanently remove one script."""
+        """Confirm deletion before asking about unsaved text; dispose only on success."""
         stored = self.repository.get(module.path)
-        if stored is None:
-            return True
-
-        if not self._prepare_open_editor(stored):
+        if stored is not module:
             return False
-
+        path = stored.path
+        if self._module_is_running(stored):
+            self._warn("Script Is Running", "Stop the script before removing it.")
+            return False
         try:
-            expected_state = current_file_state(stored.path)
+            expected = self._regular_state(path)
         except OSError as error:
-            self._warn("Remove Cancelled", f"Could not verify the script:\n\n{error}")
+            self._warn("Remove Cancelled", str(error))
             return False
-
         response = QMessageBox.question(
-            self.parent_widget,
-            "Remove Script",
+            self.parent_widget, "Remove Script",
             f"Permanently remove '{stored.filename}' from the workspace?\n\n"
             "This deletes the file from disk and cannot be undone.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
@@ -191,62 +150,42 @@ class FileActionsController(QObject):
         )
         if response != QMessageBox.StandardButton.Yes:
             return False
-
-        state = self.states.get(stored.path)
-        process = state.process if state is not None else None
-        if process is not None and process.state() != QProcess.ProcessState.NotRunning:
-            process.terminate()
-            if not process.waitForFinished(1500):
-                process.kill()
-
-        path = stored.path
-        if not path_identity_matches(path, expected_state):
-            self._warn(
-                "Remove Cancelled",
-                "The script was replaced after the confirmation dialog. Nothing was deleted.",
-            )
-            return False
         try:
+            expected = self._confirm_disposal(stored, path, expected)
+            if expected is None:
+                return False
+            if self._module_is_running(stored) or self._regular_state(path) != expected:
+                raise FileStateChangedError("The script changed or started running. Nothing was deleted.")
             path.unlink()
             fsync_directory(path.parent)
-        except FileNotFoundError:
-            pass
         except OSError as error:
-            self._error("Remove Failed", f"Could not remove the script:\n\n{error}")
+            self._warn("Remove Cancelled", str(error))
             return False
-
         self.repository.remove(path)
-        self._request_rescan()
+        self._request_rescan(invalidate_running=True)
         self.module_removed.emit(stored)
         self.status_message.emit(f"Removed {stored.filename}")
         return True
 
+
     def toggle_executable(self, module: Module) -> bool:
-        """Toggle executable bits for user, group, and others."""
+        """Toggle permission bits and adopt only a verified new state."""
         stored = self.repository.get(module.path)
-        if stored is None or not stored.path.exists():
+        if stored is not module:
             self._warn("Permission Change Failed", "The script no longer exists.")
             return False
-
         try:
-            expected_state = current_file_state(stored.path)
-            updated_state = toggle_executable_permission(
-                stored.path, expected_state
-            )
-            executable = bool(updated_state.target_mode & 0o111)
-        except FileStateChangedError as error:
+            expected, before = self._operation_source(stored, stored.path)
+            updated_state = toggle_executable_permission(stored.path, expected)
+        except OSError as error:
             self._warn("Permission Change Cancelled", str(error))
             return False
-        except OSError as error:
-            self._error(
-                "Permission Change Failed",
-                f"Could not change executable permissions:\n\n{error}",
-            )
-            return False
-
+        self._rebase_page(stored, stored.path, before, expected_after=updated_state)
+        executable = bool(updated_state.target_mode & 0o111)
         stored.executable = executable
         self.repository.module_changed.emit(stored)
         self.executable_changed.emit(stored)
+        self._request_rescan(invalidate_running=True)
         action = "Made executable" if executable else "Removed executable permission from"
         self.status_message.emit(f"{action} {stored.filename}")
         return True
@@ -360,11 +299,30 @@ class FileActionsController(QObject):
     def open_external_editor(self, module: Module) -> bool:
         """Open a script in a host graphical editor or desktop default."""
         stored = self.repository.get(module.path)
-        if stored is None or not stored.path.exists():
-            self._warn("Open Failed", "The script no longer exists.")
+        if stored is not module:
+            self._warn("Open Failed", "The selected script no longer exists.")
+            return False
+        path = stored.path
+        page = self._editor_page(stored)
+        # Sheepy's external-editor method saves modified text first. Unlike
+        # execution, a clean embedded editor does not require a forced reload.
+        if page is not None:
+            if page.module is not stored or not page.prepare_saved_script_action():
+                return False
+            if (stored.path != path or self.repository.get(path) is not stored
+                    or self._editor_page(stored) is not page):
+                self._warn("Open Failed", "The selected script changed during preparation.")
+                return False
+        elif stored.dirty:
+            self._warn("Open Failed", "The script has unsaved changes but no available editor.")
+            return False
+        try:
+            current_file_state(path)
+        except (OSError, MemoryError) as error:
+            self._warn("Open Failed", f"The script could not be opened: {error}")
             return False
 
-        if self.runtime_launcher.open_in_external_editor(stored.path):
+        if self.runtime_launcher.open_in_external_editor(path):
             self.status_message.emit(
                 f"Opened {stored.filename} in an external editor."
             )
@@ -439,47 +397,82 @@ class FileActionsController(QObject):
         return filename
 
     def duplicate_module(self, module: Module) -> Path | None:
-        """Create a safe copy beside the selected script."""
+        """Duplicate saved disk bytes, never implicitly use a cached editor."""
+        return self._duplicate_script(module, from_editor=False)
+
+    def duplicate_editor_module(self, module: Module) -> Path | None:
+        """Duplicate the current editor contents without saving or retargeting."""
+        return self._duplicate_script(module, from_editor=True)
+
+    def _duplicate_script(self, module: Module, *, from_editor: bool) -> Path | None:
         stored = self.repository.get(module.path)
-        if stored is None or not stored.path.is_file():
-            self._warn("Duplicate Failed", "The script no longer exists.")
+        if stored is not module:
+            self._warn("Duplicate Failed", "The selected script no longer exists.")
+            return None
+        source = stored.path
+        page = self._editor_page(stored) if from_editor else None
+        if from_editor and (page is None or page._recovery_text is not None
+                            or stored.scan_missing or page.file_disk_snapshot is None):
+            self._warn("Duplicate Cancelled", "The original editor is unavailable. Save a recovery copy first if needed.")
+            return None
+        try:
+            expected = self._regular_state(source)
+            disk_snapshot = None
+            baseline = page.file_disk_snapshot if page is not None else None
+            if page is not None:
+                _data, disk_snapshot = read_regular_file(source, page.MAX_FILE_BYTES, follow_symlinks=False)
+                if disk_snapshot.state != expected:
+                    raise FileStateChangedError("The source changed before duplication.")
+                if disk_snapshot != baseline:
+                    answer = QMessageBox.question(
+                        self.parent_widget, "File Changed on Disk",
+                        "The source file changed on disk after Python Lair opened or saved it.\n\n"
+                        "Duplicate the current editor contents anyway?",
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        QMessageBox.StandardButton.No,
+                    )
+                    if answer != QMessageBox.StandardButton.Yes:
+                        return None
+        except (OSError, MemoryError, RuntimeError) as error:
+            self._warn("Duplicate Cancelled", str(error))
             return None
 
-        default_name = f"{stored.path.stem}-copy.py"
+        default_name = f"{source.stem}-copy.py"
         name, accepted = QInputDialog.getText(
-            self.parent_widget,
-            "Duplicate Script",
-            "New script filename:",
-            text=default_name,
+            self.parent_widget, "Duplicate Script", "New script filename:", text=default_name,
         )
         if not accepted:
             return None
-
         filename = self._normalise_script_name(name)
         if filename is None:
             return None
-
-        destination = stored.path.with_name(filename).resolve(strict=False)
+        # Do not resolve the final component: an existing symlink, even a
+        # dangling one, is a collision and must not be followed.
+        destination = source.with_name(filename)
         try:
             destination.relative_to(self.library_root)
-        except ValueError:
-            self._warn(
-                "Duplicate Failed",
-                "The destination would be outside the active workspace.",
+            if destination.parent.resolve(strict=False) != destination.parent:
+                raise FileStateChangedError("The destination folder was redirected.")
+            if path_lexists(destination) or self.repository.contains(destination):
+                raise FileStateChangedError(f"'{destination.name}' already exists or is registered.")
+            if (self.repository.get(source) is not stored or stored.path != source
+                    or self._regular_state(source) != expected):
+                raise FileStateChangedError("The source changed during duplication.")
+            payload = None
+            if page is not None:
+                if (self._editor_page(stored) is not page or page._recovery_text is not None
+                        or stored.scan_missing or page.file_disk_snapshot != baseline):
+                    raise FileStateChangedError("The original editor changed during duplication.")
+                payload = page._editor_payload()
+                if payload is None:
+                    return None
+            duplicate_regular_file(
+                source, destination, expected,
+                editor_payload=payload,
+                source_digest=disk_snapshot.digest if disk_snapshot is not None else None,
             )
-            return None
-
-        if destination.exists():
-            self._warn(
-                "Duplicate Failed",
-                f"'{destination.name}' already exists.",
-            )
-            return None
-
-        try:
-            shutil.copy2(stored.path, destination)
-        except OSError as error:
-            self._error("Duplicate Failed", str(error))
+        except (OSError, ValueError, MemoryError, RuntimeError) as error:
+            self._warn("Duplicate Cancelled", str(error))
             return None
 
         self.status_message.emit(f"Created {destination.name}.")
@@ -576,176 +569,87 @@ class FileActionsController(QObject):
         return destination
 
 
+
     def move_module(self, source_path: str | Path, destination_folder: str | Path) -> bool:
-        """Move a script atomically to another workspace folder."""
+        """Move a script, retaining its canonical module and editor on success."""
         if self._move_in_progress:
             self.status_message.emit("A script move is already in progress.")
             return False
-
         self._move_in_progress = True
         try:
             module = self.repository.get(source_path)
             if module is None:
-                self._warn(
-                    "Move Failed",
-                    "The dragged script is no longer in the workspace.",
-                )
+                self._warn("Move Failed", "The dragged script is no longer in the workspace.")
                 return False
-
             folder = self._validated_folder(destination_folder, allow_root=True)
             if folder is None:
                 return False
-            current_parent = module.path.parent.resolve(strict=False)
-            destination_parent = folder.resolve(strict=False)
-            same_folder = current_parent == destination_parent
-            if not same_folder:
-                try:
-                    same_folder = (
-                        current_parent.exists()
-                        and destination_parent.exists()
-                        and current_parent.samefile(destination_parent)
-                    )
-                except OSError:
-                    same_folder = False
-            if same_folder:
-                self.status_message.emit(
-                    f"{module.filename} is already in {folder.name or 'the workspace root'}."
-                )
+            old_path = module.path
+            destination = folder / module.filename
+            if old_path.parent == folder:
+                self.status_message.emit(f"{module.filename} is already in {folder.name or 'the workspace root'}.")
                 return True
-
-            state = self.states.get(module.path)
-            process = state.process if state is not None else None
-            if (
-                process is not None
-                and process.state() != QProcess.ProcessState.NotRunning
-            ):
-                self._warn(
-                    "Script Is Running",
-                    "Stop the script before moving it to another folder.",
-                )
+            if self._module_is_running(module):
+                self._warn("Script Is Running", "Stop the script before moving it to another folder.")
                 return False
-
-            old_path = module.path.resolve(strict=False)
-            destination = (folder / module.filename).resolve(strict=False)
-
-            # Final defensive guard. Even if a symlink or alternate path
-            # spelling bypassed the parent comparison, never perform or emit
-            # a move when source and destination identify the same file.
-            same_destination = old_path == destination
-            if not same_destination and old_path.exists() and destination.exists():
-                try:
-                    same_destination = old_path.samefile(destination)
-                except OSError:
-                    same_destination = False
-            if same_destination:
-                self.status_message.emit(
-                    f"{module.filename} is already in {folder.name or 'the workspace root'}."
-                )
-                return True
-
-            if destination.exists():
+            expected, before = self._operation_source(module, old_path)
+            existing = None
+            replace_expected = None
+            if path_lexists(destination):
+                candidate_state = self._regular_state(destination)
+                if (candidate_state.path_device, candidate_state.path_inode) == (
+                    expected.path_device, expected.path_inode
+                ):
+                    self.status_message.emit(f"{module.filename} already identifies the destination file.")
+                    return True
                 box = QMessageBox(self.parent_widget)
                 box.setIcon(QMessageBox.Icon.Warning)
                 box.setWindowTitle("Script Already Exists")
-                box.setText(
-                    f"'{module.filename}' already exists in '{folder.name}'."
-                )
-                keep_both = box.addButton(
-                    "Keep Both", QMessageBox.ButtonRole.AcceptRole
-                )
-                replace = box.addButton(
-                    "Replace", QMessageBox.ButtonRole.DestructiveRole
-                )
-                cancel = box.addButton(
-                    "Cancel", QMessageBox.ButtonRole.RejectRole
-                )
+                box.setText(f"'{module.filename}' already exists in '{folder.name}'.")
+                keep_both = box.addButton("Keep Both", QMessageBox.ButtonRole.AcceptRole)
+                replace = box.addButton("Replace", QMessageBox.ButtonRole.DestructiveRole)
+                cancel = box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
                 box.exec()
                 clicked = box.clickedButton()
-
                 if clicked not in (keep_both, replace):
-                    # Cancel, title-bar close, and unknown results are all
-                    # conservative no-ops. Never replace a file implicitly.
                     return False
                 if clicked is keep_both:
                     counter = 2
-                    while destination.exists():
-                        destination = folder / (
-                            f"{old_path.stem} ({counter}){old_path.suffix}"
-                        )
+                    while path_lexists(destination) or self.repository.contains(destination):
+                        destination = folder / f"{old_path.stem} ({counter}){old_path.suffix}"
                         counter += 1
-                elif clicked is replace:
+                else:
                     existing = self.repository.get(destination)
                     if existing is not None:
-                        existing_state = self.states.get(existing.path)
-                        existing_process = (
-                            existing_state.process
-                            if existing_state is not None
-                            else None
-                        )
-                        if (
-                            existing_process is not None
-                            and existing_process.state()
-                            != QProcess.ProcessState.NotRunning
-                        ):
-                            self._warn(
-                                "Destination Is Running",
-                                "Stop the destination script before replacing it.",
-                            )
+                        if self._module_is_running(existing):
+                            self._warn("Destination Is Running", "Stop the destination script before replacing it.")
                             return False
-                        if not self.editor_manager.close_module(existing):
+                        replace_expected = self._confirm_disposal(existing, destination, candidate_state)
+                        if replace_expected is None:
                             return False
-
-                    try:
-                        destination.unlink()
-                    except OSError as error:
-                        self._error(
-                            "Move Failed",
-                            f"Could not replace the destination file:\n\n{error}",
-                        )
-                        return False
-
-                    # Remove the replaced repository entry before re-keying
-                    # the source module to the same destination path.
-                    if existing is not None:
-                        self.repository.remove(existing.path)
-
-            try:
-                shutil.move(str(old_path), str(destination))
-                stat_result = destination.stat()
-            except OSError as error:
-                self._error(
-                    "Move Failed",
-                    f"Could not move the script:\n\n{error}",
-                )
-                return False
-
-            # Re-key the same canonical Module and all connected UI state.
-            # This avoids the destructive remove/add cycle that previously
-            # accumulated stale widgets during repeated moves.
-            moved = self.repository.move_path(
-                old_path,
-                destination,
-                filename=destination.name,
-                display_name=self._display_name(destination),
-                folder=self._relative_folder(destination),
-                modified=stat_result.st_mtime,
-                size=stat_result.st_size,
-                executable=bool(stat_result.st_mode & 0o111),
-            )
-            if moved is None:
-                self._error(
-                    "Move Failed",
-                    "The file moved on disk, but its workspace state could "
-                    "not be updated. Refresh the workspace.",
-                )
-                self._request_rescan()
-                return False
-
-            self._request_rescan()
-            self.status_message.emit(
-                f"Moved {old_path.name} to {folder.name}"
-            )
+                    else:
+                        replace_expected = candidate_state
+            if replace_expected is None and self.repository.contains(destination):
+                raise FileStateChangedError("An unavailable editor already uses the destination path. Resolve it first.")
+            if (self.repository.get(old_path) is not module or module.path != old_path
+                    or self._module_is_running(module)
+                    or (existing is not None and self._module_is_running(existing))
+                    or self._regular_state(old_path) != expected
+                    or folder.resolve(strict=False) != folder):
+                raise FileStateChangedError("A script changed or started running before the move.")
+            copied_state = move_regular_file(old_path, destination, expected,
+                                             replace_expected=replace_expected)
+            # The target page remains alive until disk replacement succeeds.
+            if existing is not None:
+                self.repository.remove(existing.path)
+            self._migrate_module(module, old_path, destination, before, copied_state=copied_state)
+            self._request_rescan(invalidate_running=True)
+            self.status_message.emit(f"Moved {old_path.name} to {folder.name}")
             return True
+        except OSError as error:
+            self._error("Move Failed", str(error))
+            self._request_rescan(invalidate_running=True)
+            return False
         finally:
             self._move_in_progress = False
 
@@ -781,15 +685,16 @@ class FileActionsController(QObject):
         )
         return False
 
+
     def rename_folder(self, folder_path: str | Path) -> bool:
-        """Safely rename a workspace subfolder."""
+        """Rename a workspace folder and re-key all known descendant modules."""
         folder = self._validated_folder(folder_path, allow_root=False)
         if folder is None:
             return False
-        if self._folder_has_running_modules(folder):
-            self._warn("Folder Contains Running Scripts", "Stop every script in this folder before renaming it.")
-            return False
-        if not self.editor_manager.close_pages_in_folder(folder):
+        try:
+            folder_identity = self._folder_identity(folder)
+        except OSError as error:
+            self._warn("Rename Failed", str(error))
             return False
         new_name, accepted = QInputDialog.getText(
             self.parent_widget, "Rename Folder", "New folder name:", text=folder.name
@@ -797,51 +702,112 @@ class FileActionsController(QObject):
         if not accepted or not new_name.strip():
             return False
         new_name = new_name.strip()
-        if Path(new_name).name != new_name or new_name in {".", ".."}:
+        if Path(new_name).name != new_name or new_name in {".", ".."} or "/" in new_name or "\\" in new_name:
             self._warn("Invalid Folder Name", "Enter a folder name without path separators.")
             return False
-        destination = folder.with_name(new_name).resolve(strict=False)
-        if destination.exists():
-            self._warn("Rename Failed", f"'{new_name}' already exists in this location.")
-            return False
+        destination = folder.with_name(new_name)
+        if destination == folder:
+            return True
         try:
+            if path_lexists(destination):
+                raise FileStateChangedError(f"'{new_name}' already exists in this location.")
+            if self._folder_has_running_modules(folder):
+                raise FileStateChangedError("Stop every script in this folder before renaming it.")
+            planned = []
+            for module in self._modules_in_folder(folder):
+                old_path = module.path
+                new_path = destination / old_path.relative_to(folder)
+                if self.repository.contains(new_path):
+                    raise FileStateChangedError("A retained editor already uses a destination path.")
+                # Unavailable loaded pages must be explicitly recovered or closed.
+                expected, before = self._operation_source(module, old_path)
+                planned.append((module, old_path, new_path, expected, before))
+            if self._folder_identity(folder) != folder_identity or path_lexists(destination):
+                raise FileStateChangedError("The folder changed before renaming.")
+            for _module, old_path, _new_path, expected, _before in planned:
+                if self._regular_state(old_path) != expected:
+                    raise FileStateChangedError("A script changed before the folder could be renamed.")
             folder.rename(destination)
+            fsync_directory(destination.parent)
         except OSError as error:
-            self._error("Rename Failed", f"Could not rename the folder:\n\n{error}")
+            self._warn("Rename Failed", str(error))
             return False
-        self.editor_manager.close_folder_page(folder)
-        self._request_rescan()
+        with self.repository.batch_update():
+            for module, old_path, new_path, _expected, before in planned:
+                self._migrate_module(module, old_path, new_path, before)
+        self.editor_manager.rename_folder_pages(folder, destination)
+        self._request_rescan(invalidate_running=True)
         self.folder_renamed.emit(folder, destination)
         self.status_message.emit(f"Renamed {folder.name} to {new_name}")
         return True
 
+
     def remove_folder(self, folder_path: str | Path) -> bool:
-        """Permanently remove a workspace subfolder after a typed confirmation."""
+        """Delete only after typed confirmation and all editor decisions."""
         folder = self._validated_folder(folder_path, allow_root=False)
         if folder is None:
+            return False
+        try:
+            folder_identity = self._folder_identity(folder)
+        except OSError as error:
+            self._warn("Remove Folder Failed", str(error))
             return False
         if self._folder_has_running_modules(folder):
             self._warn("Folder Contains Running Scripts", "Stop every script in this folder before removing it.")
             return False
-        if not self.editor_manager.close_pages_in_folder(folder):
+        try:
+            modules = self._modules_in_folder(folder)
+            open_states = {module.path: self._regular_state(module.path)
+                           for module in modules if self._editor_page(module) is not None}
+        except OSError as error:
+            self._warn("Remove Folder Failed", str(error))
             return False
         files = sum(1 for path in folder.rglob("*") if path.is_file())
         directories = sum(1 for path in folder.rglob("*") if path.is_dir())
         typed, accepted = QInputDialog.getText(
-            self.parent_widget,
-            "Remove Folder Permanently",
+            self.parent_widget, "Remove Folder Permanently",
             f"This will permanently delete '{folder.name}', including {files} file(s) "
             f"and {directories} subfolder(s).\n\nType the folder name to confirm:",
         )
         if not accepted or typed.strip() != folder.name:
             return False
         try:
+            if self._folder_identity(folder) != folder_identity:
+                raise FileStateChangedError("The folder was replaced after confirmation.")
+            # Do not close or reload any editor while collecting decisions.
+            if self._modules_in_folder(folder) != modules:
+                raise FileStateChangedError("The workspace changed during folder confirmation.")
+            verified = []
+            for module in modules:
+                path = module.path
+                page = self._editor_page(module)
+                if page is None:
+                    continue
+                if not path_lexists(path):
+                    raise FileStateChangedError("Recover or close unavailable editors before removing this folder.")
+                if path not in open_states:
+                    raise FileStateChangedError("An editor opened during confirmation. Try again.")
+                expected = self._confirm_disposal(module, path, open_states[path])
+                if expected is None:
+                    return False
+                verified.append((path, expected))
+            if (self._folder_identity(folder) != folder_identity
+                    or self._folder_has_running_modules(folder)
+                    or self._modules_in_folder(folder) != modules):
+                raise FileStateChangedError("The folder changed while confirming removal.")
+            for path, expected in verified:
+                if self._regular_state(path) != expected:
+                    raise FileStateChangedError("A script changed while confirming removal.")
             shutil.rmtree(folder)
         except OSError as error:
-            self._error("Remove Folder Failed", f"Could not remove the folder:\n\n{error}")
+            self._error("Remove Folder Failed", str(error))
+            self._request_rescan(invalidate_running=True)
             return False
-        self.editor_manager.close_folder_page(folder)
-        self._request_rescan()
+        with self.repository.batch_update():
+            for module in modules:
+                self.repository.remove(module.path)
+        self.editor_manager.remove_folder_pages(folder)
+        self._request_rescan(invalidate_running=True)
         self.folder_removed.emit(folder)
         self.status_message.emit(f"Removed folder {folder.name}")
         return True
@@ -861,27 +827,118 @@ class FileActionsController(QObject):
             return None
         return folder
 
-    def _folder_has_running_modules(self, folder: Path) -> bool:
-        for module in self.repository.running:
-            try:
-                module.path.relative_to(folder)
-                return True
-            except ValueError:
-                continue
-        return False
 
-    def _prepare_open_editor(self, module: Module) -> bool:
-        state = self.states.get(module.path)
-        page = state.editor_page if state is not None else None
+    def _folder_has_running_modules(self, folder: Path) -> bool:
+        return any(self._module_is_running(module) for module in self._modules_in_folder(folder))
+
+
+    def _modules_in_folder(self, folder):
+        return tuple(module for module in self.repository.all() if module.path.is_relative_to(folder))
+
+    def _module_is_running(self, module):
+        state = self.states.get(module.path, exact=True)
+        process = state.process if state is not None else None
+        # Terminal sessions set module.running. A managed QProcess belongs to
+        # this key until its completion callback clears the state, even during
+        # the brief interval between NotRunning and callback delivery.
+        return module.running or process is not None
+
+    def _editor_page(self, module):
+        state = self.states.get(module.path, exact=True)
+        return state.editor_page if state is not None else None
+
+    @staticmethod
+    def _regular_state(path):
+        state = current_file_state(path)
+        if state.is_symlink or path.resolve(strict=False) != path:
+            raise FileStateChangedError("The script path was redirected. Refresh or recover the editor first.")
+        return state
+
+    @staticmethod
+    def _folder_identity(path):
+        details = path.lstat()
+        if not stat.S_ISDIR(details.st_mode) or path.resolve(strict=False) != path:
+            raise FileStateChangedError("The folder path was redirected.")
+        return details.st_dev, details.st_ino
+
+    def _operation_source(self, module, path):
+        if self.repository.get(path) is not module or module.path != path:
+            raise FileStateChangedError("The selected script changed.")
+        state = self._regular_state(path)
+        page = self._editor_page(module)
         if page is None:
-            return True
+            return state, None
+        try:
+            _payload, before = read_regular_file(path, page.MAX_FILE_BYTES, follow_symlinks=False)
+        except MemoryError as error:
+            raise FileStateChangedError("The script could not be verified in memory.") from error
+        if before.state != state or before != page.file_disk_snapshot:
+            raise FileStateChangedError("The file changed on disk. Resolve the editor's disk conflict first.")
+        return state, before
+
+    def _rebase_page(self, module, path, before, *, copied_state=None, expected_after=None):
+        page = self._editor_page(module)
+        if page is None or before is None:
+            return
+        after = None
+        try:
+            _payload, candidate = read_regular_file(path, page.MAX_FILE_BYTES, follow_symlinks=False)
+            state = candidate.state
+            original = before.state
+            identity_ok = (state == copied_state if copied_state is not None else
+                (state.path_device, state.path_inode, state.target_device, state.target_inode)
+                == (original.path_device, original.path_inode, original.target_device, original.target_inode)
+            )
+            metadata_ok = (expected_after == state if expected_after is not None else
+                           copied_state is not None or (state.target_mode == original.target_mode
+                                      and state.mtime_ns == original.mtime_ns))
+            if (identity_ok and metadata_ok and candidate.digest == before.digest
+                    and path.resolve(strict=False) == path):
+                after = candidate
+        except (OSError, MemoryError):
+            pass
+        page.adopt_owned_file_snapshot(before, after)
+
+    def _migrate_module(self, module, old_path, destination, before, *, copied_state=None):
+        # The previous key is still live at this point. Rebase before emitting
+        # path-changed signals so every subscriber sees coherent editor state.
+        self._rebase_page(module, destination, before, copied_state=copied_state)
+        metadata = dict(filename=destination.name, display_name=self._display_name(destination),
+                        folder=self._relative_folder(destination))
+        try:
+            state = self._regular_state(destination)
+            metadata.update(modified=state.mtime_ns / 1_000_000_000,
+                            size=state.size, executable=bool(state.target_mode & 0o111),
+                            scan_missing=False)
+        except OSError:
+            metadata["scan_missing"] = True
+        self.repository.move_path(old_path, destination, **metadata)
+
+    def _confirm_disposal(self, module, path, expected):
+        """Get consent without destroying text; only an app-owned save may rebase."""
+        if self.repository.get(path) is not module or module.path != path or self._regular_state(path) != expected:
+            raise FileStateChangedError("The file changed after confirmation.")
+        page = self._editor_page(module)
+        if page is None:
+            return expected
+        prior = page.file_disk_snapshot
         if not page.can_close():
-            return False
-        # can_close() may permit discarding while leaving the page alive.
-        # Reload here so discarded text cannot follow a rename operation.
-        if page.editor.is_modified:
-            return page.load_from_disk(show_errors=False)
-        return True
+            return None
+        if self.repository.get(path) is not module or module.path != path or self._editor_page(module) is not page:
+            raise FileStateChangedError("The editor changed during confirmation.")
+        now = self._regular_state(path)
+        if now != expected:
+            # Save may intentionally replace the inode. Verify the exact new
+            # snapshot, never accept a different disk version just by its path.
+            saved = page.file_disk_snapshot
+            try:
+                matches_save = (saved is not None and saved is not prior
+                                and saved.state == now and page._current_disk_snapshot(path) == saved)
+            except MemoryError as error:
+                raise FileStateChangedError("The saved file could not be verified.") from error
+            if not matches_save:
+                raise FileStateChangedError("The file changed during confirmation.")
+        return now
 
     def _resolve_import_conflict(
         self,
@@ -923,9 +980,12 @@ class FileActionsController(QObject):
             candidate = folder / f"{stem} ({counter}){suffix}"
         return candidate.resolve(strict=False)
 
-    def _request_rescan(self) -> None:
+    def _request_rescan(self, *, invalidate_running=False) -> None:
         if self.watcher is not None:
-            self.watcher.request_rescan()
+            if invalidate_running:
+                self.watcher.request_rescan(invalidate_running=True)
+            else:
+                self.watcher.request_rescan()
 
     def _relative_folder(self, path: Path) -> str:
         try:

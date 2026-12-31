@@ -18,8 +18,8 @@ from pathlib import Path, PurePosixPath
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 SOURCE_ROOT = PACKAGE_ROOT.parent
 ROOT = SOURCE_ROOT
-EXPECTED_VERSION = "2.1.3"
-ROOT_README_NORMALIZED_SHA256 = "1da51936525373da0cde8b9311556dce6529042e61ea08869b7eacfd3ee59b5d"
+EXPECTED_VERSION = "2.2.1"
+ROOT_README_NORMALIZED_SHA256 = "1df868f2d099ea00cc0717d5d20366417a05db46ca2cad65182fc3b33cd03828"
 
 # Generated build environments must never be treated as release source.
 # Python caches in the working tree are ordinary local artifacts and are
@@ -349,7 +349,7 @@ def main() -> int:
         for fragment in (
             'APP_NAME="Python Lair"',
             'APP_ID="python-lair"',
-            'APP_VERSION="2.1.3"',
+            'APP_VERSION="2.2.1"',
             'PROJECT_MANIFEST="$PROGRAM_ROOT/python-lair.json"',
             'SOURCE_MANIFEST="$PROGRAM_ROOT/SOURCE_MANIFEST.sha256"',
             'COMPONENT_MANIFEST="$PROJECT_ROOT/suite-pythoine-component.json"',

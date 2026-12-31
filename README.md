@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://github.com/brunonlinespace/python-lair">
+  <a href="https://github.com/pythoine/python-lair">
     <img
       src="python_lair2/assets/icons/python-lair-2.png"
       alt="Python Lair 2"
@@ -14,9 +14,9 @@
 
 Python Lair 2 is a lightweight Python IDE and script launcher for Linux, built for organizing, browsing, editing, and running large personal collections of standalone Python scripts. It combines an ordinary-folder workspace, recursive navigation, List and Grid dashboards, focused source editing, and practical runtime controls while continuing to work directly with normal `.py` files.
 
-Current release: **2.1.3**
+Current release: **2.2.1**
 
-Repository: <https://github.com/brunonlinespace/python-lair>
+Repository: <https://github.com/pythoine/python-lair>
 
 ## What Python Lair 2 is
 
@@ -78,7 +78,7 @@ Python Lair keeps the workspace as an ordinary filesystem folder.
 - **New Workspace...** creates a new workspace folder and stores it for the next launch.
 - **Open Workspace...** selects an existing folder for the next launch.
 - **Preferences...** can change the workspace location or schedule the Setup Assistant for the next start.
-- Source mode defaults to `my library/` beside `main.py` unless another workspace is selected.
+- Source mode defaults to `my nest/` beside `main.py` unless another workspace is selected.
 - Frozen/AppImage mode defaults to `~/Documents/Python Lair Workspace` unless configured otherwise.
 - Only the active workspace is scanned and watched.
 - Common heavy directories such as `.git`, virtual environments, caches, `node_modules`, `build`, and `dist` are ignored automatically.
@@ -141,13 +141,13 @@ Terminal sessions are tracked so Python Lair can reflect running state and stop 
 In AppImage mode, user scripts run with the host Python interpreter rather than the bundled application runtime. Override it when necessary with:
 
 ```bash
-PYTHON_LAIR_PYTHON=/path/to/python3 ./Python-Lair-2.1.3-x86_64.AppImage
+PYTHON_LAIR_PYTHON=/path/to/python3 ./Python-Lair-2.2.1-x86_64.AppImage
 ```
 
 A preferred external editor can likewise be supplied with:
 
 ```bash
-PYTHON_LAIR_EDITOR="kate" ./Python-Lair-2.1.3-x86_64.AppImage
+PYTHON_LAIR_EDITOR="kate" ./Python-Lair-2.2.1-x86_64.AppImage
 ```
 
 ## File safety and source fidelity
@@ -223,10 +223,10 @@ Fedora 43/44 build helpers are included in the source tree:
 Expected outputs include:
 
 ```text
-python_lair2/dist/Python-Lair-2.1.3-x86_64.AppImage
-python_lair2/dist/Python-Lair-2.1.3-x86_64.AppImage.sha256
-python_lair2/dist/Python-Lair-2.1.3-x86_64.build-info.txt
-python_lair2/dist/Python-Lair-2.1.3-x86_64.build-python-lock.txt
+python_lair2/dist/Python-Lair-2.2.1-x86_64.AppImage
+python_lair2/dist/Python-Lair-2.2.1-x86_64.AppImage.sha256
+python_lair2/dist/Python-Lair-2.2.1-x86_64.build-info.txt
+python_lair2/dist/Python-Lair-2.2.1-x86_64.build-python-lock.txt
 ```
 
 The builder supports native `x86_64` and `aarch64` Fedora hosts. Run the AppImage builder as the normal desktop user. The dependency helper may invoke `sudo dnf`; the builder itself should not normally be run with `sudo`.
@@ -275,8 +275,9 @@ See `python_lair2/LICENSE` for the complete license text.
 
 ## Links
 
-- Python Lair: <https://github.com/brunonlinespace/python-lair>
-- Issues: <https://github.com/brunonlinespace/python-lair/issues>
-- GitHub profile: <https://github.com/brunonlinespace/>
+- Python Lair: <https://github.com/pythoine/python-lair>
+- Issues: <https://github.com/pythoine/python-lair/issues>
+- Suite Pythoine: <https://github.com/pythoine/suite>
+- Publisher: <https://github.com/brunonlinespace>
 
 Copyright © 2026 Bruno Machado.

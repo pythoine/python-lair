@@ -48,10 +48,10 @@ are available, and produces an AppImage plus SHA-256 file.
 Output:
 
 ```text
-python_lair2/dist/Python-Lair-2.1.3-x86_64.AppImage
-python_lair2/dist/Python-Lair-2.1.3-x86_64.AppImage.sha256
-python_lair2/dist/Python-Lair-2.1.3-x86_64.AppImage.build-info.txt
-python_lair2/dist/Python-Lair-2.1.3-x86_64.AppImage.build-python-lock.txt
+python_lair2/dist/Python-Lair-2.2.1-x86_64.AppImage
+python_lair2/dist/Python-Lair-2.2.1-x86_64.AppImage.sha256
+python_lair2/dist/Python-Lair-2.2.1-x86_64.AppImage.build-info.txt
+python_lair2/dist/Python-Lair-2.2.1-x86_64.AppImage.build-python-lock.txt
 ```
 
 
@@ -84,6 +84,6 @@ source directory.
 ## Override version or output
 
 ```bash
-VERSION=2.1.3 OUTPUT_DIR="$PWD/release" \
+VERSION=2.2.1 OUTPUT_DIR="$PWD/release" \
   ./python_lair2/packaging/fedora/build-appimage.sh
 ```

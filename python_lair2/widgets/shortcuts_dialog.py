@@ -26,6 +26,7 @@ class ShortcutsDialog(QDialog):
             "<tr><td><b>Ctrl+H</b></td><td>Find and replace</td></tr>"
             "<tr><td><b>Ctrl+G</b></td><td>Go to line</td></tr>"
             "<tr><td><b>Ctrl+/</b></td><td>Toggle comment</td></tr>"
+            "<tr><td><b>Ctrl+Shift+K</b></td><td>Delete Line</td></tr>"
             "<tr><td><b>Ctrl+D</b></td><td>Duplicate line or selection</td></tr>"
             "<tr><td><b>Ctrl+Shift+D</b></td><td>Duplicate current script</td></tr>"
             "<tr><td><b>Ctrl+Alt+D</b></td><td>Show Dashboard</td></tr>"

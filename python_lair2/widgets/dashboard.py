@@ -549,7 +549,7 @@ class DashboardWidget(QWidget):
 
     def _on_module_path_changed(self, module: Module, old_path: Path) -> None:
         """Re-key both persistent presentations after rename or move."""
-        old_key = self.repository.normalize_path(old_path)
+        old_key = Path(old_path)
         self._layout_signatures.pop(old_key, None)
         state = self.states.ensure(module.path)
 

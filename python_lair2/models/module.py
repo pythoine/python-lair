@@ -39,6 +39,7 @@ class Module:
     dirty: bool = False
     loaded: bool = False
     running: bool = False
+    scan_missing: bool = False
 
     search_title: str = field(init=False)
     search_filename: str = field(init=False)

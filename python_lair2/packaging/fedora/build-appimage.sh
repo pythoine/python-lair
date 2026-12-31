@@ -8,7 +8,7 @@ umask 022
 
 APP_NAME="Python Lair"
 APP_ID="python-lair"
-APP_VERSION="2.1.3"
+APP_VERSION="2.2.1"
 PUBLISHER_ID="brunonlinespace"
 SUITE_DESKTOP_ID="python-lair"
 APPSTREAM_ID="io.github.brunonlinespace.python_lair"

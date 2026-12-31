@@ -4,7 +4,7 @@
 # Pythoine can verify an extracted portable source without importing PyQt6.
 APP_NAME = "Python Lair"
 APP_ID = "python-lair"
-APP_VERSION = "2.1.3"
+APP_VERSION = "2.2.1"
 PUBLISHER_ID = "brunonlinespace"
 DESKTOP_ID = "io.github.brunonlinespace.python_lair"
 

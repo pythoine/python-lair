@@ -8,7 +8,7 @@
     "main.py"
   ],
   "icon": "python_lair2/assets/icons/python-lair-2.png",
-  "version": "2.1.3",
+  "version": "2.2.1",
   "publisher": "brunonlinespace",
   "repository": "https://github.com/pythoine/python-lair",
   "desktop_id": "python-lair",
@@ -30,7 +30,7 @@
   ],
   "startup_wm_class": "python-lair-2",
   "developer_name": "Bruno Machado",
-  "release_date": "2026-12-27",
+  "release_date": "2026-12-30",
   "packaging_requirements": {
     "runtime_resources": [
       "python_lair2/LICENSE"

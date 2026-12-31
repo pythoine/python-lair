@@ -9,7 +9,6 @@ import json
 import os
 import sys
 import time
-import subprocess
 from pathlib import Path
 
 from PyQt6.QtCore import QTimer, Qt
@@ -52,6 +51,7 @@ from python_lair2.models.module import Module
 from python_lair2.models.module_repository import ModuleRepository
 from python_lair2.models.module_state_store import ModuleStateStore
 from python_lair2.services.config_service import ConfigService
+from python_lair2.services.file_io import current_file_state
 from python_lair2.services.filesystem_watcher import FilesystemWatcher
 from python_lair2.services.process_manager import ProcessManager
 from python_lair2.services.runtime_launcher import RuntimeLauncher
@@ -71,6 +71,7 @@ from python_lair2.widgets.navigation import (
 )
 from python_lair2.widgets.preferences_dialog import PreferencesDialog
 from python_lair2.widgets.shortcuts_dialog import ShortcutsDialog
+from python_lair2.widgets.syntax_lint_dialog import SyntaxLintDialog
 
 
 SHUTDOWN_PROFILE_ENV = "PYTHON_LAIR_PROFILE_SHUTDOWN"
@@ -151,6 +152,8 @@ class MainWindow(QMainWindow):
         self.runtime_launcher.launch_error.connect(self._show_launch_error)
 
         self._closing = False
+        self._syntax_lint_dialog: SyntaxLintDialog | None = None
+        self._syntax_lint_preparing = False
         self.about_dialog: AboutDialog | None = None
         self._status_label = QLabel("Ready.")
         self._repair_navigation_after_scan = False
@@ -204,11 +207,17 @@ class MainWindow(QMainWindow):
         self.delete_text_action = self._add_action(edit_menu, "&Delete", self._delete_text, QKeySequence.StandardKey.Delete)
         edit_menu.addSeparator()
         self.comment_action = self._add_action(edit_menu, "Toggle &Comment", self._toggle_comment, QKeySequence("Ctrl+/"))
+        self.delete_line_action = self._add_action(edit_menu, "Delete Line", self._delete_line, QKeySequence("Ctrl+Shift+K"))
         self.duplicate_line_action = self._add_action(edit_menu, "Duplicate &Line or Selection", self._duplicate_line, QKeySequence("Ctrl+D"))
         self.select_all_action = self._add_action(edit_menu, "Select &All", self._select_all, QKeySequence.StandardKey.SelectAll)
         edit_menu.addSeparator()
         self.find_action = self._add_action(edit_menu, "&Find", self._focus_find, QKeySequence.StandardKey.Find)
+        self.find_next_action = self._add_action(edit_menu, "Find Next", self._find_next, QKeySequence("F3"))
+        self.find_previous_action = self._add_action(edit_menu, "Find Previous", self._find_previous, QKeySequence("Shift+F3"))
+        self.clear_search_action = self._add_action(edit_menu, "Clear Search", self._clear_search, QKeySequence("Esc"))
         self.replace_action = self._add_action(edit_menu, "Find and &Replace", self._focus_replace, QKeySequence("Ctrl+H"))
+        self.replace_current_action = self._add_action(edit_menu, "Replace", self._replace_current)
+        self.replace_all_action = self._add_action(edit_menu, "Replace All", self._replace_all)
         self.goto_action = self._add_action(edit_menu, "&Go to Line…", self._go_to_line, QKeySequence("Ctrl+G"))
         edit_menu.addSeparator()
         # Original Python Lair 2 Preferences entry.
@@ -440,6 +449,11 @@ class MainWindow(QMainWindow):
         if page:
             page.editor.toggle_comment()
 
+    def _delete_line(self) -> None:
+        page = self._current_page()
+        if page:
+            page.editor.delete_current_line_or_selection_lines()
+
     def _duplicate_line(self) -> None:
         page = self._current_page()
         if page:
@@ -458,13 +472,38 @@ class MainWindow(QMainWindow):
     def _duplicate_current(self) -> None:
         module = self._current_module()
         if module is not None:
-            self.file_actions.duplicate_module(module)
+            self.file_actions.duplicate_editor_module(module)
 
     def _focus_find(self) -> None:
         page = self._current_page()
         if page:
             page.find_input.setFocus()
             page.find_input.selectAll()
+
+    def _find_next(self) -> None:
+        page = self._current_page()
+        if page:
+            page.find_next()
+
+    def _find_previous(self) -> None:
+        page = self._current_page()
+        if page:
+            page.find_previous()
+
+    def _clear_search(self) -> None:
+        page = self._current_page()
+        if page:
+            page.clear_search()
+
+    def _replace_current(self) -> None:
+        page = self._current_page()
+        if page:
+            page.replace_current()
+
+    def _replace_all(self) -> None:
+        page = self._current_page()
+        if page:
+            page.replace_all()
 
     def _focus_replace(self) -> None:
         page = self._current_page()
@@ -515,14 +554,11 @@ class MainWindow(QMainWindow):
             page.choose_display_font()
 
     def _sync_editor_view_actions(self) -> None:
-        page = self._current_page()
-        self.view_only_action.blockSignals(True)
+        self._sync_editor_mutation_actions()
         self.word_wrap_action.blockSignals(True)
         self.line_numbers_action.blockSignals(True)
-        self.view_only_action.setChecked(bool(page and page.view_only))
         self.word_wrap_action.setChecked(bool(self.config.get("editor_word_wrap", False)))
         self.line_numbers_action.setChecked(bool(self.config.get("editor_line_numbers", True)))
-        self.view_only_action.blockSignals(False)
         self.word_wrap_action.blockSignals(False)
         self.line_numbers_action.blockSignals(False)
 
@@ -549,12 +585,41 @@ class MainWindow(QMainWindow):
         return None
 
     def _prepare_module_for_run(self, module: Module) -> bool:
-        state = self.states.get(module.path)
-        if state is not None and isinstance(state.editor_page, EditorPage):
-            page = state.editor_page
-            if page.editor.is_modified and not page.save_to_disk():
+        path = module.path
+        if self.repository.get(path) is not module:
+            self._show_launch_error("The selected script is no longer available.")
+            return False
+        state = self.states.get(path, exact=True)
+        page = state.editor_page if state is not None else None
+        if isinstance(page, EditorPage):
+            if page.module is not module or not page.prepare_script_action():
                 return False
-        return module.path.is_file()
+            # Save/reload dialogs may run a nested event loop. Do not dispatch
+            # an action for a page or module that has since been replaced.
+            current_state = self.states.get(path, exact=True)
+            if (module.path != path or self.repository.get(path) is not module
+                    or current_state is None or current_state.editor_page is not page):
+                self._show_launch_error("The selected script changed during preparation.")
+                return False
+            return True
+
+        # Retain direct dashboard launches without loading a text buffer,
+        # applying the editor size cap, or hashing unopened scripts.
+        if module.dirty:
+            self._show_launch_error("The script has unsaved changes but no available editor.")
+            return False
+        try:
+            current_file_state(path)
+        except (OSError, MemoryError) as error:
+            self._show_launch_error(f"The script could not be opened: {error}")
+            return False
+        return True
+
+    def _dispatch_script_editor_action(self, module: Module, action) -> None:
+        """Never act on the previous selection if opening this script fails."""
+        page = self.editor_manager.open_module(module)
+        if page is not None and self._current_module() is module:
+            action()
 
     def _launch_module(
         self, module: Module, *, terminal: bool = False, elevated: bool = False,
@@ -683,37 +748,61 @@ class MainWindow(QMainWindow):
         self._launch_module(module, terminal=terminal.isChecked(), extra_arguments=parsed, profile=profile, working_directory=cwd.resolve(strict=False))
 
     def _syntax_lint_check(self) -> None:
-        module = self._current_module()
-        if module is None or not self._prepare_module_for_run(module):
+        if self._closing:
             return
-        resolved = self.runtime_launcher.resolve_interpreter(module.path, self._interpreter_override())
-        if resolved is None:
-            self._show_launch_error("No suitable Python interpreter was found."); return
-        program, _prefix, source = resolved
-        cwd = self._resolved_working_directory(module)
-        if cwd is None:
+        if self._syntax_lint_dialog is not None:
+            self._syntax_lint_dialog.show()
+            self._syntax_lint_dialog.raise_()
+            self._syntax_lint_dialog.activateWindow()
             return
-        environment = self.runtime_launcher.subprocess_environment(self._active_environment())
-        compile_code = "import sys,tokenize; f=tokenize.open(sys.argv[1]); s=f.read(); f.close(); compile(s,sys.argv[1],'exec')"
+        if self._syntax_lint_preparing:
+            return
+        self._syntax_lint_preparing = True
         try:
-            result = subprocess.run([program, "-c", compile_code, str(module.path)], cwd=cwd, env=environment, capture_output=True, text=True, errors="replace", timeout=15, check=False)
-        except (OSError, subprocess.TimeoutExpired) as error:
-            QMessageBox.critical(self, "Syntax Check Failed", str(error)); return
-        output = (result.stdout + result.stderr).strip()
-        if result.returncode != 0:
-            QMessageBox.warning(self, "Syntax Check", (output or "Python reported a syntax error.")[:20000]); return
-        ruff = self.runtime_launcher.find_host_executable("ruff")
-        if not ruff:
-            QMessageBox.information(self, "Syntax / Lint Check", f"Syntax OK using {program} ({source}).\n\nRuff was not found; syntax check passed."); return
-        try:
-            lint = subprocess.run([ruff, "check", "--no-cache", str(module.path)], cwd=cwd, env=environment, capture_output=True, text=True, errors="replace", timeout=30, check=False)
-        except (OSError, subprocess.TimeoutExpired) as error:
-            QMessageBox.warning(self, "Lint Check", f"Syntax OK, but Ruff could not complete: {error}"); return
-        lint_output = (lint.stdout + lint.stderr).strip()
-        if lint.returncode == 0:
-            QMessageBox.information(self, "Syntax / Lint Check", "Syntax OK. Ruff reported no issues.")
-        else:
-            QMessageBox.warning(self, "Ruff Check", lint_output[:20000] or "Ruff reported issues.")
+            module = self._current_module()
+            if module is None or not self._prepare_module_for_run(module):
+                return
+            resolved = self.runtime_launcher.resolve_interpreter(module.path, self._interpreter_override())
+            if resolved is None:
+                self._show_launch_error("No suitable Python interpreter was found.")
+                return
+            program, _prefix, source = resolved
+            cwd = self._resolved_working_directory(module)
+            if cwd is None:
+                return
+            environment = self.runtime_launcher.subprocess_environment(self._active_environment())
+            compile_code = "import sys,tokenize; f=tokenize.open(sys.argv[1]); s=f.read(); f.close(); compile(s,sys.argv[1],'exec')"
+            ruff = self.runtime_launcher.find_host_executable("ruff")
+            if self._closing:
+                return
+            dialog = SyntaxLintDialog(
+                self,
+                syntax_command=[program, "-c", compile_code, str(module.path)],
+                lint_command=[ruff, "check", "--no-cache", str(module.path)] if ruff else None,
+                lint_name="Ruff",
+                working_directory=cwd,
+                environment=environment,
+                interpreter_description=f"{program} ({source})",
+            )
+            self._syntax_lint_dialog = dialog
+            dialog.finished.connect(lambda _result, current=dialog: self._clear_syntax_lint_dialog(current))
+            dialog.destroyed.connect(lambda _object=None, current=dialog: self._clear_syntax_lint_dialog(current))
+            dialog.show()
+            dialog.begin()
+        finally:
+            self._syntax_lint_preparing = False
+
+    def _clear_syntax_lint_dialog(self, dialog: SyntaxLintDialog) -> None:
+        # Deferred destruction must not clear a replacement dialog.
+        if self._syntax_lint_dialog is dialog:
+            self._syntax_lint_dialog = None
+
+    def _close_syntax_lint_dialog(self) -> bool:
+        dialog = self._syntax_lint_dialog
+        if dialog is not None and not dialog.close():
+            self.show_status("Could not stop the syntax / lint check yet.")
+            return False
+        return True
 
     def _select_interpreter(self) -> None:
         module = self._current_module()
@@ -875,13 +964,14 @@ class MainWindow(QMainWindow):
         self.editor_manager.launch_requested.connect(lambda module: self._launch_module(module))
         self.editor_manager.terminal_requested.connect(lambda module: self._launch_module(module, terminal=True))
         self.editor_manager.admin_terminal_requested.connect(
-            lambda module: (
-                self.editor_manager.open_module(module),
-                self._run_admin_terminal(),
-            )
+            lambda module: self._dispatch_script_editor_action(module, self._run_admin_terminal)
         )
-        self.editor_manager.run_with_arguments_requested.connect(lambda module: (self.editor_manager.open_module(module), self._run_with_arguments()))
-        self.editor_manager.syntax_lint_requested.connect(lambda module: (self.editor_manager.open_module(module), self._syntax_lint_check()))
+        self.editor_manager.run_with_arguments_requested.connect(
+            lambda module: self._dispatch_script_editor_action(module, self._run_with_arguments)
+        )
+        self.editor_manager.syntax_lint_requested.connect(
+            lambda module: self._dispatch_script_editor_action(module, self._syntax_lint_check)
+        )
         self.editor_manager.interpreter_requested.connect(lambda module: (self.editor_manager.open_module(module), self._select_interpreter()))
         self.editor_manager.working_directory_requested.connect(lambda module: (self.editor_manager.open_module(module), self._select_working_directory()))
         self.editor_manager.environment_profiles_requested.connect(lambda module: (self.editor_manager.open_module(module), self._manage_environment_profiles()))
@@ -897,7 +987,7 @@ class MainWindow(QMainWindow):
         self.editor_manager.executable_toggle_requested.connect(self.file_actions.toggle_executable)
         self.editor_manager.remove_requested.connect(self.file_actions.remove_module)
         self.editor_manager.duplicate_requested.connect(
-            self.file_actions.duplicate_module
+            self.file_actions.duplicate_editor_module
         )
         self.editor_manager.editor_history_changed.connect(
             self._on_editor_history_changed
@@ -919,7 +1009,7 @@ class MainWindow(QMainWindow):
         self.editor_manager.view_mode_changed.connect(self._remember_view_mode)
         self.editor_manager.view_mode_changed.connect(self._sync_view_actions)
         self.file_actions.folder_renamed.connect(self._on_folder_renamed)
-        self.file_actions.folder_removed.connect(lambda _path: self.editor_manager.show_dashboard())
+        self.file_actions.folder_removed.connect(self._on_folder_removed)
         for source in (self.editor_manager, self.file_actions, self.process_manager):
             source.status_message.connect(self.show_status)
         self.watcher.scan_started.connect(self._on_scan_started)
@@ -947,10 +1037,24 @@ class MainWindow(QMainWindow):
         undo_available: bool,
         redo_available: bool,
     ) -> None:
-        if self._current_page() is None:
-            return
-        self.undo_action.setEnabled(undo_available)
-        self.redo_action.setEnabled(redo_available)
+        # Any cached page can emit history signals. Re-read only the active page.
+        self._sync_editor_mutation_actions()
+
+    def _sync_editor_mutation_actions(self) -> None:
+        page = self._current_page()
+        writable = bool(page and not page.view_only and page._recovery_text is None and not page.editor.isReadOnly())
+        self.undo_action.setEnabled(bool(writable and page.editor.document().isUndoAvailable()))
+        self.redo_action.setEnabled(bool(writable and page.editor.document().isRedoAvailable()))
+        for action in (
+            self.cut_action, self.paste_action, self.delete_text_action,
+            self.comment_action, self.delete_line_action, self.duplicate_line_action,
+            self.replace_current_action, self.replace_all_action,
+        ):
+            action.setEnabled(writable)
+        self.view_only_action.blockSignals(True)
+        self.view_only_action.setChecked(bool(page and (page.view_only or page._recovery_text is not None or page.editor.isReadOnly())))
+        self.view_only_action.setEnabled(bool(page and page._recovery_text is None))
+        self.view_only_action.blockSignals(False)
 
     def _update_action_states(self, *_args) -> None:
         page = self._current_page()
@@ -961,9 +1065,11 @@ class MainWindow(QMainWindow):
             self.undo_action,
             self.redo_action,
             self.cut_action, self.copy_action, self.paste_action, self.delete_text_action,
-            self.comment_action, self.duplicate_line_action, self.select_all_action,
+            self.comment_action, self.delete_line_action, self.duplicate_line_action, self.select_all_action,
             self.duplicate_action, self.properties_action, self.find_action,
-            self.replace_action, self.goto_action, self.view_only_action,
+            self.find_next_action, self.find_previous_action, self.clear_search_action,
+            self.replace_action, self.replace_current_action, self.replace_all_action,
+            self.goto_action, self.view_only_action,
             self.word_wrap_action, self.line_numbers_action, self.display_font_action,
             self.run_action, self.terminal_action, self.admin_terminal_action,
             self.arguments_action, self.syntax_action, self.interpreter_action,
@@ -985,19 +1091,17 @@ class MainWindow(QMainWindow):
         if folder_selected and folder == self.library_root:
             self.rename_folder_action.setEnabled(False)
             self.remove_folder_action.setEnabled(False)
-        if page:
-            view_only = page.view_only
-            self.undo_action.setEnabled(page.editor.document().isUndoAvailable() and not view_only)
-            self.redo_action.setEnabled(page.editor.document().isRedoAvailable() and not view_only)
-            for action in (
-                self.cut_action, self.paste_action, self.delete_text_action,
-                self.comment_action, self.duplicate_line_action,
-            ):
-                action.setEnabled(not view_only)
 
     def _on_folder_renamed(self, old_path: Path, new_path: Path) -> None:
+        self.navigation.retarget_disk_folders(old_path, new_path)
+        if self.editor_manager.current_folder is not None:
+            self.navigation.select_folder(self.editor_manager.current_folder)
+        self._update_action_states()
         self.show_status(f"Folder renamed to {new_path.name}")
-        QTimer.singleShot(600, lambda: self.editor_manager.open_folder(new_path))
+
+    def _on_folder_removed(self, old_path: Path) -> None:
+        self.navigation.retarget_disk_folders(old_path, None)
+        self._update_action_states()
 
     def _restore_window_state(self) -> None:
         width = self.config.get_int("window_width", 1350, minimum=900)
@@ -1180,6 +1284,10 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         timings["unsaved_prompt"] = time.perf_counter() - unsaved_started
+
+        if not self._close_syntax_lint_dialog():
+            event.ignore()
+            return
 
         self._closing = True
 

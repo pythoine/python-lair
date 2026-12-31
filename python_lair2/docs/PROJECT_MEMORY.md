@@ -5,7 +5,15 @@ Use this file to restore project context in a future development session.
 ## Public identity
 
 - **Name:** Python Lair 2
-- **Public version:** 2.1.3
+- **Public version:** 2.2.1
+- **Universal factory packaging correction:** QtTest-dependent regression checks reside in qa/ rather than tools/; the runtime does not require QtTest. 2.2.0 failed final AppImage bundle validation; native binary acceptance of 2.2.1 is pending.
+- **Final Python editing convergence:** separate editor-buffer and saved-disk duplication with staged verified no-clobber installation. Show total Qt character units and BOM; synchronize mutation actions to the active document and its actual history and protect direct Cut/Undo/Redo. Native acceptance remains pending.
+- **Independent checker:** modeless SyntaxLintDialog ported from Sheepy Pad; one dialog, separate QProcess, 15-second Python compile and optional 30-second Ruff check, 20,000-character cap, incremental UTF-8 output, cancellation, bounded close cleanup and shutdown veto if the checker has not stopped. Retain preflight and normal execution controls.
+- **Execution preflight:** verify loaded SHA-256 snapshots before launch/check; use verified save for dirty documents, require explicit clean reload on disk changes, and refuse unavailable/recovery buffers. External editor saves dirty text without forcing a clean-buffer reload. Unopened launches use readable regular-file checks without editor loading or hashing.
+- **Find and Replace:** per-page 120 ms refresh, UTF-16 indexed literal regex matching, nearest-position active match and wrap within 10,000 indexed matches. Replace finds and replaces in one action; Replace All covers the full document and retains 2.1.6 size/undo protections. Existing search commands are routed via visible Edit menu; no geometry change.
+- **Unicode editor correctness:** use Sheepy Pad UTF-16 position helpers for highlighting, indentation, cursor columns and document limits; preflight Replace All expansion. Delete Line is selection-aware, undoable and blocked in View Only. Find/Replace semantics subsequently converged in 2.1.7.
+- **File lifecycle integrity:** preserve existing editor pages and dirty text on local rename/move/permission changes. Verified disk snapshots are rebased; conflicts must be explicitly resolved first. Replacement, removal and folder operations retain buffers until success. Cross-filesystem replacement is deliberately declined.
+- **Document integrity:** loaded buffers survive omitted scan entries; saving always verifies the entire disk snapshot, with guarded recovery choices. The corrected public README is locked except for explicitly authorised edits and future version numbers.
 - **Window title:** Python Lair 2 — Lightweight Python IDE
 - **License:** GPL-3.0-or-later
 - **Repository:** https://github.com/pythoine/python-lair
@@ -119,7 +127,7 @@ consolidated into the first public 2.0.0 release.
 Provide this file, `ARCHITECTURE.md`, `ROADMAP.md`, and the latest source tree,
 then say:
 
-> Continue Python Lair from public version 2.1.3. Read the project memory,
+> Continue Python Lair from public version 2.2.1. Read the project memory,
 > architecture, and roadmap before changing code. Preserve the documented
 > invariants and do not reintroduce known regressions.
 

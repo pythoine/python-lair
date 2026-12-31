@@ -467,6 +467,25 @@ class NavigationWidget(QFrame):
             if removed is not None:
                 del removed
 
+    def retarget_disk_folders(self, old_path: Path, new_path: Path | None) -> None:
+        """Synchronize cached folder names after a confirmed local mutation."""
+        def remap(keys):
+            result = set()
+            for key in keys:
+                path = self.library_root / Path(key)
+                if path.is_relative_to(old_path):
+                    if new_path is None:
+                        continue
+                    path = new_path / path.relative_to(old_path)
+                result.add(path.relative_to(self.library_root).as_posix())
+            return result
+        collapsed = remap(self._collapsed_folders)
+        keys = remap(self._disk_folder_keys)
+        if new_path is not None:
+            keys.add(new_path.relative_to(self.library_root).as_posix())
+        self.set_disk_folders(self._folder_absolute_path(key) for key in keys)
+        self.restore_collapsed_folders(collapsed)
+
     def _load_disk_folders(self) -> None:
         """Recreate cached real folders without touching the filesystem."""
         for key in sorted(
@@ -552,6 +571,8 @@ class NavigationWidget(QFrame):
             marks.append("running")
         if module.dirty:
             marks.append("edited")
+        if module.scan_missing:
+            marks.append("unavailable")
         if module.executable:
             marks.append("+x")
         return module.display_name + (f"  [{' · '.join(marks)}]" if marks else "")
@@ -727,10 +748,10 @@ class NavigationWidget(QFrame):
     def _on_module_added(self, module) -> None: self._insert_module(module)
 
     def _on_module_removed(self, module) -> None:
-        state = self.state_store.get(module.path)
+        state = self.state_store.get(module.path, exact=True)
         item = state.tree_item if state is not None else None
         if not self._item_is_alive(item):
-            item = self._find_module_item(module.path)
+            item = self._find_module_item(module.path, exact=True)
         if not self._item_is_alive(item):
             if state is not None:
                 state.tree_item = None
@@ -777,12 +798,12 @@ class NavigationWidget(QFrame):
 
     def _on_module_path_changed(self, module, old_path) -> None:
         """Atomically migrate one live tree item to the new path."""
-        old_normalized = self.repository.normalize_path(old_path)
+        old_normalized = Path(old_path)
         state = self.state_store.ensure(module.path)
         item = state.tree_item
         if not self._item_is_alive(item):
             state.tree_item = None
-            item = self._find_module_item(old_normalized)
+            item = self._find_module_item(old_normalized, exact=True)
 
         if self._item_is_alive(item):
             item = self._update_module_item(module, item)
@@ -834,8 +855,8 @@ class NavigationWidget(QFrame):
         self._folder_items.clear()
         self.select_dashboard()
 
-    def _find_module_item(self, path):
-        normalized = str(self.repository.normalize_path(path))
+    def _find_module_item(self, path, *, exact=False):
+        normalized = str(path if exact else self.repository.normalize_path(path))
         stack = [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())]
         while stack:
             item = stack.pop()

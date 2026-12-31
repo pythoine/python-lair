@@ -139,6 +139,16 @@ class EditorManager(QObject):
         page = state.editor_page
         if not isinstance(page, EditorPage):
             page = self._create_editor_page(module)
+            if page is None:
+                # Restore the previous navigation selection, without changing
+                # the currently displayed document.
+                if self.current_module is not None:
+                    self.current_module_changed.emit(self.current_module)
+                elif self.current_folder is not None:
+                    self.current_folder_changed.emit(self.current_folder)
+                else:
+                    self.dashboard_shown.emit()
+                return None
             state.editor_page = page; state.editor = page.editor; state.page_created = True
             module.loaded = True
         self.current_folder = None; self.current_module = module
@@ -146,9 +156,14 @@ class EditorManager(QObject):
         self.current_module_changed.emit(module)
         return page
 
-    def _create_editor_page(self, module) -> EditorPage:
+    def _create_editor_page(self, module) -> EditorPage | None:
         page = EditorPage(module, self.repository, self.config, self.stack)
         page.status_message.connect(self.status_message)
+        if not page.load_from_disk() or self.repository.get(module.path) is not module:
+            module.loaded = False
+            page.deleteLater()
+            return None
+        page.discard_unavailable_requested.connect(self._discard_unavailable)
         page.launch_requested.connect(self.launch_requested)
         page.terminal_requested.connect(self.terminal_requested)
         page.admin_terminal_requested.connect(self.admin_terminal_requested)
@@ -191,7 +206,14 @@ class EditorManager(QObject):
         if self.stack.currentWidget() is page: self.show_dashboard()
         self.stack.removeWidget(page); page.deleteLater(); state.clear_editor()
         module.loaded = False; self.repository.set_dirty(module.path, False)
+        if module.scan_missing:
+            self.repository.remove(module.path)
         return True
+
+    def _discard_unavailable(self, module) -> None:
+        """The page explicitly confirmed discarding this unavailable buffer."""
+        if self.repository.get(module.path) is module and module.scan_missing:
+            self.repository.remove(module.path)
 
     def close_pages_in_folder(self, folder_path) -> bool:
         folder = Path(folder_path).expanduser().resolve(strict=False)
@@ -210,8 +232,32 @@ class EditorManager(QObject):
             module.loaded = False; self.repository.set_dirty(module.path, False)
         return True
 
+    def rename_folder_pages(self, old_path: Path, new_path: Path) -> None:
+        """Retarget cached folder dashboards without switching the active editor."""
+        for path, page in tuple(self._folder_pages.items()):
+            if path.is_relative_to(old_path):
+                target = new_path / path.relative_to(old_path)
+                self._folder_pages.pop(path)
+                stale = self._folder_pages.pop(target, None)
+                if stale is not None:
+                    if self.stack.currentWidget() is stale:
+                        self.stack.setCurrentWidget(page)
+                    self.stack.removeWidget(stale)
+                    stale.deleteLater()
+                self._folder_pages[target] = page
+                page.update_folder_path(target)
+        if self.current_folder is not None and self.current_folder.is_relative_to(old_path):
+            self.current_folder = new_path / self.current_folder.relative_to(old_path)
+
+    def remove_folder_pages(self, folder: Path) -> None:
+        for path in tuple(self._folder_pages):
+            if path.is_relative_to(folder):
+                self.close_folder_page(path)
+
     def close_folder_page(self, folder_path) -> None:
-        path = Path(folder_path).expanduser().resolve(strict=False)
+        path = Path(folder_path)
+        if path not in self._folder_pages:
+            path = path.expanduser().resolve(strict=False)
         page = self._folder_pages.pop(path, None)
         if page is not None:
             if self.stack.currentWidget() is page: self.show_dashboard()
@@ -257,5 +303,5 @@ class EditorManager(QObject):
 
     def _resolve_module(self, value):
         if isinstance(value, Module):
-            return self.repository.get(value.path) or value
+            return self.repository.get(value.path)
         return self.repository.get(value)

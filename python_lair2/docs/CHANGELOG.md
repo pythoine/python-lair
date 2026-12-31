@@ -1,5 +1,61 @@
 # Changelog
 
+## [2.2.1] — 2026-12-30
+
+- Correct Universal factory dependency discovery by relocating three development-only QtTest regression scripts into the existing recognized QA exclusion category. Preserve test coverage and runtime behavior.
+- No production QtTest dependency, factory changes or application functionality changes.
+
+## [2.2.0] — 2026-12-30
+
+- Duplicate Current Script from the active editor buffer, including unsaved changes, without saving or retargeting it. Explicitly confirm external source changes and verify the source again before installation. Saved-file duplication remains a separate disk-byte operation. Both stage, verify and install a new destination without clobbering existing paths.
+- Show the total Qt document character count and the detected BOM in the existing editor status bar.
+- Match Sheepy’s Go to Line handling in View Only; guard direct Cut/Undo/Redo, synchronize active and protected editor action states, and recheck undo/redo history when leaving View Only.
+- Complete the source-level Python editing convergence review; native Linux and Windows acceptance remains outstanding.
+
+## [2.1.9] — 2026-12-30
+
+- Port Sheepy Pad’s modeless, independent QProcess checker lifecycle for compile-only Python syntax validation and optional Ruff linting.
+- Preserve the verified script preflight, interpreter, environment, working directory, Python compile command, Ruff --no-cache and the existing 15/30-second deadlines.
+- Drain merged diagnostic output incrementally, cap retained display text at 20,000 characters, and cancel or time out without blocking normal editing.
+- Use one checker dialog, guard deferred deletion, restore Close after cancellation, and stop the checker before application shutdown.
+
+## [2.1.8] — 2026-12-29
+
+- Verify open script snapshots before launch, terminal, administrator and syntax/lint actions. Save modified buffers through the existing verified save path; explicitly reload a changed clean disk version or cancel.
+- Reject unavailable or recovery-buffer scripts and abort the original action on cancelled or failed saves, Save Copy or Reload during a dirty save conflict.
+- Save modified buffers before opening a host editor without forcing reload of a clean embedded editor.
+- Preserve direct unopened-script launches and prevent failed page opening from dispatching an action to a previous selection.
+
+## [2.1.7] — 2026-12-28
+
+- Adopt Sheepy Pad's per-editor 120 ms search debounce, UTF-16 match index, nearest-position refresh and wrap-around navigation.
+- Use one escaped literal regex comparison for search and replacement, including Unicode case-insensitive matching. Replace finds and replaces in one operation.
+- Expose Find Next, Find Previous, Clear Search, Replace and Replace All in the visible Edit menu; retain existing shortcuts and search-row geometry.
+- Match navigation uses the first 10,000 indexed matches; Replace All still operates on the whole document with size preflight and one-block undo.
+
+## [2.1.6] — 2026-12-28
+
+- Adopt Sheepy Pad UTF-16 position helpers for Python highlighting, indentation, logical cursor columns and document edit limits.
+- Preflight replacement sizes, including Replace All, before allocating expanded text. Existing search semantics are unchanged.
+- Add Delete Line (Ctrl+Shift+K), preserving selection semantics, undo grouping and View Only protection.
+- Preserve syntax rules, layouts, drag-and-drop, file lifecycle and packaging logic.
+
+## [2.1.5] — 2026-12-28
+
+- Retain editor objects, dirty text and verified snapshots across script and folder renames, script moves and executable permission changes.
+- Do not adopt external changes as an application-owned operation. Resolve existing conflicts before moving or changing permissions.
+- Replace a destination atomically without pre-deleting it; verified staged cross-filesystem moves are supported for unused destinations. Cross-filesystem replacement is declined.
+- Confirm destructive operations before collecting unsaved-document decisions; close only after successful disk removal/replacement.
+- Re-key lifecycle-dependent state and invalidate pre-operation scan results. No drag/drop route, layout or appearance changes.
+
+## [2.1.4] — 2026-12-27
+
+- Retain open editor buffers when a workspace scan omits a script; explicit unavailable-editor discard never deletes a disk file.
+- Require full disk snapshot verification before saving, with Reload, Save Copy, Overwrite/Recreate and Cancel decisions.
+- Preserve existing document on failed load; do not cache failed initial loads.
+- Use umask-aware file recreation and no-clobber recovery copies.
+- Correct public README repository/Issues/Suite/Publisher links and default workspace name.
+
 ## [2.1.3] — 2026-12-27
 
 - Default source workspace renamed to `my nest`; existing configured locations are not migrated.

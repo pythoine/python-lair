@@ -64,8 +64,8 @@ class ModuleStateStore(QObject):
 
         return state
 
-    def get(self, path: str | Path) -> ModuleState | None:
-        normalized = self.repository.normalize_path(path)
+    def get(self, path: str | Path, *, exact: bool = False) -> ModuleState | None:
+        normalized = Path(path) if exact else self.repository.normalize_path(path)
         return self._states.get(normalized)
 
 
@@ -75,8 +75,8 @@ class ModuleStateStore(QObject):
         new_path: str | Path,
     ) -> ModuleState | None:
         """Re-key UI/runtime state after a module rename."""
-        old_normalized = self.repository.normalize_path(old_path)
-        new_normalized = self.repository.normalize_path(new_path)
+        old_normalized = Path(old_path)
+        new_normalized = Path(new_path)
         state = self._states.pop(old_normalized, None)
         if state is not None:
             self._states[new_normalized] = state
@@ -108,7 +108,9 @@ class ModuleStateStore(QObject):
         self.move_path(old_path, module.path)
 
     def _on_module_removed(self, module: Module) -> None:
-        state = self.remove(module.path)
+        # The removed Module already carries its canonical repository key.
+        # Resolving it again after removal could follow a replacement symlink.
+        state = self._states.pop(module.path, None)
         if state is None:
             return
 

@@ -102,6 +102,7 @@ class FilesystemWatcher(QObject):
 
         self._scan_thread: _ScanThread | None = None
         self._rescan_pending = False
+        self._invalidate_snapshot = False
         self._stopping = False
 
     def start(self, *, initial_scan: bool = True) -> None:
@@ -145,17 +146,21 @@ class FilesystemWatcher(QObject):
             self._scan_thread = None
         return stopped
 
-    def request_rescan(self) -> None:
+    def request_rescan(self, *, invalidate_running: bool = False) -> None:
+        if invalidate_running and self._scan_thread is not None:
+            self._invalidate_snapshot = True
+            self._rescan_pending = True
         self._schedule_scan()
 
     def rescan(self) -> None:
         if self._stopping:
             return
 
-        if self._scan_thread is not None and self._scan_thread.isRunning():
+        if self._scan_thread is not None:
             self._rescan_pending = True
             return
 
+        self._invalidate_snapshot = False
         self.scan_started.emit()
         thread = _ScanThread(self.scanner, self)
         self._scan_thread = thread
@@ -167,7 +172,7 @@ class FilesystemWatcher(QObject):
         thread.start()
 
     def _apply_snapshot(self, snapshot: ScanSnapshot) -> None:
-        if self._stopping:
+        if self._stopping or self._invalidate_snapshot:
             return
 
         # Folder information is emitted before module updates so navigation

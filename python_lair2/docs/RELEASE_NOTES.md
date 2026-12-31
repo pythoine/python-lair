@@ -1,3 +1,35 @@
+# Python Lair 2.2.1 — Universal Factory Packaging Correction
+
+The 2.2.0 AppImage failed final bundle validation because three development-only regression scripts in tools/ imported QtTest, causing the factory to require a binding the application does not use. Move those scripts into qa/, which both Universal factories exclude from runtime dependency discovery. Preserve their test logic and existing helpers. No runtime functionality or factory changes; root README version only. Native binary acceptance remains pending.
+
+# Python Lair 2.2.0 — Final Python Editing Convergence
+
+The remaining approved Python editing corrections complete the 2.1.4–2.1.9 source convergence series. Duplicate Current Script now duplicates the current editor buffer with encoding, BOM and line endings, retaining dirty state and the original editor. Saved-file duplication remains a separate streaming disk-byte operation. Both paths stage, verify and install without clobbering a destination; no new command or workspace policy is introduced. The editor status displays total Qt character units and BOM when present. Go to Line works in View Only; Cut/Undo/Redo are guarded and mutation actions follow the active editor and actual history. No other runtime behavior, layout, or factory logic changed. Root README changes only in version number. Native acceptance is pending.
+
+# Python Lair 2.1.9 — Asynchronous Syntax Checking and Linting
+
+The existing Syntax / Lint Check command now opens one modeless, cancellable dialog using an independent QProcess, derived from Sheepy Pad 0.5.4. Compile-only Python syntax validation retains tokenize.open and compile without executing the script or writing bytecode. Optional Ruff follows syntax success using --no-cache. Each phase retains its existing 15/30-second timeout; diagnostics are drained incrementally with a 20,000-character output cap. Existing 2.1.8 preflight, interpreter, working directory, environment, managed/terminal/elevated launch and Stop/Force Stop remain intact. Closing stops the checker with a bounded wait; if still active, closing is deferred safely. Root README changes only in version number.
+
+# Python Lair 2.1.8 — Execution and External Editor Preflight Integrity
+
+Launch, In Terminal, As Admin, Run with Arguments and Syntax / Lint Check now require a verified loaded script or an available unopened file. Modified documents use the existing verified save path. A changed clean disk snapshot requires explicit reload or cancellation, including changes with unchanged size and mtime. A second change after reload aborts. Recovery, unavailable scripts, cancelled saves and Save Copy cannot proceed with the original action. External editing saves modified documents first, retaining the clean-document host-editor behaviour. Unopened dashboard scripts are not loaded or hashed. Process control, interpreter/environment/working-directory selection, checker execution, UI, drag/drop and factory logic are unchanged. Root README changes only in version number.
+
+# Python Lair 2.1.7 — Find and Replace Convergence
+
+Search is now refreshed after editing, undo and redo using Sheepy Pad's 120 ms debounce and UTF-16 match index. Next/Previous wrap within the first 10,000 indexed matches, and the counter marks truncation with +. Replace finds and replaces in a single operation using the same literal matching rule as Find and Replace All. Replace All processes the whole document with the existing size preflight, allocation-failure handling and hardened undoable document replacement. Existing search commands are exposed through Edit, with documented F3/Shift+F3/Esc shortcuts routed to the active page. Existing search row, native palette, layouts, drag/drop, file lifecycle and packaging logic are retained. Root README changes only in version number.
+
+# Python Lair 2.1.6 — Unicode and Editor Correctness
+
+Correct Python-to-Qt UTF-16 offsets when highlighting, indenting and displaying cursor columns. Enforce document edit limits consistently for supplementary characters and preflight Replace All output size without changing its matching semantics. Add Sheepy Pad-compatible Delete Line (Ctrl+Shift+K), with selection-aware deletion, undo grouping and View Only protection. No changes to layouts, drag/drop, file lifecycle, search navigation or factory logic. The public README changes only in version number.
+
+# Python Lair 2.1.5 — File Lifecycle Integrity
+
+Rename, move and Make/Remove Exec preserve the open editor and rebase its disk snapshot only after verification. Internal folder rename re-keys descendant modules and cached folder pages. Replacement uses atomic replace instead of deleting the destination first. Cross-filesystem moves to unused destinations stage and verify a copy; replacing across filesystems is declined. Destructive actions collect confirmation without discarding live buffers prematurely. Running scripts must be stopped before rename, move or removal. Pre-operation background scan results are discarded. Root README changed only in version number. No changes to layout, card styles, drag/drop routing or factory logic.
+
+# Python Lair 2.1.4 — Document Integrity
+
+Open editors are retained when a scan omits a script. Save Changes compares the complete disk snapshot, offers explicit conflict decisions and rechecks before/after atomic writing. Save Copy creates a separate Python file without overwriting or retargeting the editor. Failed initial loads are not cached; missing originals can be explicitly recreated with umask-aware permissions. The public README links use the supplied Pythoine repository and Suite URLs. No changes to editor geometry, search, syntax highlighting, drag-and-drop routing or build logic.
+
 # Python Lair 2.1.3 — Targeted corrections
 
 Default source workspace: `my nest`. Existing configured locations remain unchanged. About attribution contains a clickable publisher name. The internal README incorporates the supplied link updates. No other application functionality was modified.

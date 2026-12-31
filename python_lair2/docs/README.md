@@ -62,8 +62,8 @@ python main.py --version
 Make the AppImage executable and run it:
 
 ```bash
-chmod +x Python-Lair-2.1.3-x86_64.AppImage
-./Python-Lair-2.1.3-x86_64.AppImage
+chmod +x Python-Lair-2.2.1-x86_64.AppImage
+./Python-Lair-2.2.1-x86_64.AppImage
 ```
 
 AppImage mode stores user scripts outside the read-only bundle. The recommended
@@ -73,13 +73,13 @@ The AppImage launches user scripts with the host `python3`, not its bundled
 application runtime. Override the interpreter when required:
 
 ```bash
-PYTHON_LAIR_PYTHON=/path/to/python3 ./Python-Lair-2.1.3-x86_64.AppImage
+PYTHON_LAIR_PYTHON=/path/to/python3 ./Python-Lair-2.2.1-x86_64.AppImage
 ```
 
 Force a particular graphical editor with:
 
 ```bash
-PYTHON_LAIR_EDITOR="kate" ./Python-Lair-2.1.3-x86_64.AppImage
+PYTHON_LAIR_EDITOR="kate" ./Python-Lair-2.2.1-x86_64.AppImage
 ```
 
 ## Core workflows

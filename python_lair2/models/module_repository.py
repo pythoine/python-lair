@@ -25,6 +25,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+import os
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
@@ -60,10 +61,12 @@ class ModuleRepository(QObject):
         self._batch_depth = 0
         self._counts_pending = False
 
-    @staticmethod
-    def normalize_path(path: str | Path) -> Path:
-        """Return a consistent absolute path without requiring it to exist."""
-        return Path(path).expanduser().resolve(strict=False)
+    def normalize_path(self, path: str | Path) -> Path:
+        """Preserve a registered editor key even if its disk entry changes."""
+        absolute = Path(os.path.abspath(Path(path).expanduser()))
+        if absolute in self._modules:
+            return absolute
+        return absolute.resolve(strict=False)
 
     def add(self, module: Module) -> Module:
         """
@@ -136,6 +139,15 @@ class ModuleRepository(QObject):
         # while aggregate dirty/running counts are emitted only once.
         with self.batch_update():
             for removed_path in existing_paths - incoming_paths:
+                current = self._modules[removed_path]
+                # A scan is observational, not permission to discard a loaded
+                # buffer. Retain clean loaded pages too: a save/recovery dialog
+                # may be active, or the disk version may no longer exist.
+                if current.dirty or current.loaded:
+                    if not current.scan_missing:
+                        current.scan_missing = True
+                        self.module_changed.emit(current)
+                    continue
                 self.remove(removed_path)
 
             for added_path in incoming_paths - existing_paths:
@@ -145,7 +157,9 @@ class ModuleRepository(QObject):
                 current = self._modules[shared_path]
                 discovered = incoming[shared_path]
 
-                if self._copy_metadata(current, discovered):
+                was_missing = current.scan_missing
+                current.scan_missing = False
+                if self._copy_metadata(current, discovered) or was_missing:
                     self.module_changed.emit(current)
 
 
@@ -156,8 +170,8 @@ class ModuleRepository(QObject):
         **metadata: object,
     ) -> Module | None:
         """Re-key an existing Module after a successful filesystem rename."""
-        old_normalized = self.normalize_path(old_path)
-        new_normalized = self.normalize_path(new_path)
+        old_normalized = Path(os.path.abspath(old_path))
+        new_normalized = Path(os.path.abspath(new_path))
 
         # A drop onto the module's current folder is a no-op, not a path
         # migration. Emitting module_path_changed for an unchanged key can

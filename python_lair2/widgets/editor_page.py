@@ -27,21 +27,26 @@ belong to controllers and services, keeping this widget focused and testable.
 from __future__ import annotations
 
 from html import escape
+import bisect
 import codecs
+import hashlib
 import io
 import locale
 import os
+import re
 from pathlib import Path
 import tempfile
+import sys
 import tokenize
 
-from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QAction, QFont, QFontDatabase, QTextCursor, QTextDocument, QKeySequence
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QAction, QFont, QFontDatabase, QTextCursor, QKeySequence
 from PyQt6.QtWidgets import (
     QCheckBox,
     QDialog,
     QDialogButtonBox,
     QFontDialog,
+    QFileDialog,
     QFormLayout,
     QFrame,
     QHBoxLayout,
@@ -60,6 +65,7 @@ from PyQt6.QtWidgets import (
 from python_lair2.models.module import Module
 from python_lair2.models.module_repository import ModuleRepository
 from python_lair2.widgets.code_editor import CodeEditor
+from python_lair2.utf16_positions import Utf16Offsets, utf16_length
 from python_lair2.services.config_service import ConfigService
 from python_lair2.services.file_io import (
     FileSnapshot,
@@ -67,10 +73,11 @@ from python_lair2.services.file_io import (
     FileTooLargeError,
     UnsupportedFileError,
     current_file_state,
+    absolute_user_path,
+    path_lexists,
     fsync_directory,
     install_new_file_from_temp,
     read_regular_file,
-    snapshot_from_payload,
     validated_symlink_target,
 )
 
@@ -101,6 +108,7 @@ class EditorPage(QWidget):
     undo_redo_changed = pyqtSignal(bool, bool)
     status_message = pyqtSignal(str)
     saved = pyqtSignal(object)
+    discard_unavailable_requested = pyqtSignal(object)
     preferences_changed = pyqtSignal()
     external_files_dropped = pyqtSignal(object, object)
 
@@ -126,14 +134,20 @@ class EditorPage(QWidget):
         self._loaded_mtime_ns: int | None = None
         self._external_change_pending = False
         self._ignore_document_signal = False
-        self._last_find_text = ""
+        self._recovery_text: str | None = None
         self._search_matches: list[tuple[int, int]] = []
+        self._search_match_starts: list[int] = []
+        self._search_match_ends: list[int] = []
         self._current_search_index = -1
         self._search_results_truncated = False
+        self._pending_search_preserve_position = False
+        self._search_refresh_timer = QTimer(self)
+        self._search_refresh_timer.setSingleShot(True)
+        self._search_refresh_timer.setInterval(120)
+        self._search_refresh_timer.timeout.connect(self._run_pending_search_refresh)
 
         self._build_ui()
         self._connect_signals()
-        self.load_from_disk(show_errors=False)
         self._refresh_header()
 
     def _build_ui(self) -> None:
@@ -272,12 +286,13 @@ class EditorPage(QWidget):
         self.delete_action = self._menu_action(edit_menu, "Delete", self.editor.delete_selection_or_character)
         edit_menu.addSeparator()
         self.comment_action = self._menu_action(edit_menu, "Toggle Comment", self.editor.toggle_comment)
+        self.delete_line_action = self._menu_action(edit_menu, "Delete Line", self.editor.delete_current_line_or_selection_lines)
         self.duplicate_line_action = self._menu_action(edit_menu, "Duplicate Line or Selection", self.editor.duplicate_current_line_or_selection)
         self.select_all_action = self._menu_action(edit_menu, "Select All", self.editor.select_all_text)
         edit_menu.addSeparator()
-        self.find_next_action = self._menu_action(edit_menu, "Find Next", self.find_next, shortcut="F3")
-        self.find_previous_action = self._menu_action(edit_menu, "Find Previous", self.find_previous, shortcut="Shift+F3")
-        self.clear_search_action = self._menu_action(edit_menu, "Clear Search", self.clear_search, shortcut="Esc")
+        self.find_next_action = self._menu_action(edit_menu, "Find Next", self.find_next)
+        self.find_previous_action = self._menu_action(edit_menu, "Find Previous", self.find_previous)
+        self.clear_search_action = self._menu_action(edit_menu, "Clear Search", self.clear_search)
         self.replace_action = self._menu_action(edit_menu, "Replace", self.replace_current)
         self.replace_all_action = self._menu_action(edit_menu, "Replace All", self.replace_all)
         self.goto_action = self._menu_action(edit_menu, "Go to Line…", self.show_go_to_line)
@@ -323,6 +338,7 @@ class EditorPage(QWidget):
             lambda paths: self.external_files_dropped.emit(paths, self.module.path.parent)
         )
         self.editor.cursorPositionChanged.connect(self._update_cursor_position)
+        self.editor.textChanged.connect(self._update_cursor_position)
         self.repository.module_changed.connect(self._on_repository_module_changed)
         self.repository.module_path_changed.connect(self._on_module_path_changed)
 
@@ -348,13 +364,15 @@ class EditorPage(QWidget):
         self.save_changes_button.clicked.connect(self.save_to_disk)
 
         self.find_input.returnPressed.connect(self.find_next)
-        self.find_input.textChanged.connect(lambda _text: self._refresh_search_highlights())
-        self.case_sensitive.toggled.connect(lambda _checked: self._refresh_search_highlights())
+        self.find_input.textChanged.connect(lambda _text: self._schedule_search_refresh(preserve_position=False))
+        self.case_sensitive.toggled.connect(lambda _checked: self._schedule_search_refresh(preserve_position=False))
+        self.editor.textChanged.connect(self._on_search_document_changed)
 
     def _emit_undo_redo_state(self, *_args) -> None:
         document = self.editor.document()
-        undo_available = document.isUndoAvailable() and not self.view_only
-        redo_available = document.isRedoAvailable() and not self.view_only
+        writable = not (self.view_only or self._recovery_text is not None or self.editor.isReadOnly())
+        undo_available = document.isUndoAvailable() and writable
+        redo_available = document.isRedoAvailable() and writable
         self.undo_action.setEnabled(undo_available)
         self.redo_action.setEnabled(redo_available)
         self.undo_redo_changed.emit(undo_available, redo_available)
@@ -401,6 +419,10 @@ class EditorPage(QWidget):
         self.preferences_changed.emit()
 
     def toggle_view_only(self, checked: bool) -> None:
+        if self._recovery_text is not None:
+            self._sync_mutation_actions()
+            self.status_message.emit("Save a recovery copy or discard the recovery buffer before editing.")
+            return
         requested = bool(checked)
         if self.view_only and not requested:
             response = QMessageBox.question(
@@ -418,11 +440,21 @@ class EditorPage(QWidget):
         if requested:
             self._view_only_notice_shown = False
         self.editor.set_view_only(requested)
-        self.replace_input.setReadOnly(requested)
-        for action in (self.undo_action, self.redo_action, self.cut_action, self.paste_action, self.delete_action, self.comment_action, self.duplicate_line_action, self.replace_action, self.replace_all_action):
-            action.setEnabled(not requested)
+        self._sync_mutation_actions()
         self.status_message.emit("View Only mode enabled." if requested else "View Only mode disabled.")
         self.preferences_changed.emit()
+
+    def _sync_mutation_actions(self) -> None:
+        writable = not (self.view_only or self._recovery_text is not None or self.editor.isReadOnly())
+        self.replace_input.setReadOnly(not writable)
+        self.view_only_action.blockSignals(True)
+        self.view_only_action.setChecked(bool(self.view_only or self._recovery_text is not None or self.editor.isReadOnly()))
+        self.view_only_action.setEnabled(self._recovery_text is None)
+        self.view_only_action.blockSignals(False)
+        for action in (self.cut_action, self.paste_action, self.delete_action, self.comment_action,
+                       self.delete_line_action, self.duplicate_line_action, self.replace_action, self.replace_all_action):
+            action.setEnabled(writable)
+        self._emit_undo_redo_state()
 
     def show_view_only_edit_prompt(self) -> None:
         self.status_message.emit("Editing is disabled while View Only mode is enabled.")
@@ -439,94 +471,178 @@ class EditorPage(QWidget):
 
     def _update_cursor_position(self) -> None:
         cursor = self.editor.textCursor()
+        logical_column = Utf16Offsets(cursor.block().text()).to_python(cursor.positionInBlock()) + 1
+        total_characters = max(0, self.editor.document().characterCount() - 1)
         self.position_label.setText(
             f"Ln {cursor.blockNumber() + 1}/{self.editor.blockCount()}, "
-            f"Col {cursor.positionInBlock() + 1}, Char {cursor.position()}"
+            f"Col {logical_column}, Char {total_characters}"
         )
 
-    def _refresh_search_highlights(self) -> None:
-        query = self.find_input.text()[: self.MAX_SEARCH_QUERY_CHARACTERS]
+    def _search_query(self) -> str:
+        return self.find_input.text()[: self.MAX_SEARCH_QUERY_CHARACTERS]
+
+    def _on_search_document_changed(self) -> None:
+        # Successful loads refresh synchronously and cancel this timer.
+        # A failed load that changes the visible recovery buffer still needs
+        # its match index rebuilt, even while dirty-state signals are ignored.
+        self._schedule_search_refresh(preserve_position=True)
+
+    def _reset_search_matches(self) -> None:
         self._search_matches = []
-        self._current_search_index = -1
-        self._search_results_truncated = False
-        if not query:
-            self.editor.clear_search_selections()
-            self._update_search_counter()
-            return
-
-        flags = QTextDocument.FindFlag(0)
-        if self.case_sensitive.isChecked():
-            flags |= QTextDocument.FindFlag.FindCaseSensitively
-
-        selections: list[QTextEdit.ExtraSelection] = []
-        cursor = QTextCursor(self.editor.document())
-        for _ in range(self.MAX_SEARCH_MATCHES):
-            found = self.editor.document().find(query, cursor, flags)
-            if found.isNull():
-                break
-            match_start = found.selectionStart()
-            match_end = found.selectionEnd()
-            self._search_matches.append((match_start, match_end))
-            selection = QTextEdit.ExtraSelection()
-            selection.cursor = found
-            selection.format.setBackground(self.palette().alternateBase())
-            selections.append(selection)
-            cursor = QTextCursor(found)
-            cursor.setPosition(match_end)
-        else:
-            probe = self.editor.document().find(query, cursor, flags)
-            self._search_results_truncated = not probe.isNull()
-
-        self.editor.set_search_selections(selections)
-        self._update_search_counter_from_cursor()
-
-    def _update_search_counter(self) -> None:
-        total = len(self._search_matches)
-        current = (
-            self._current_search_index + 1
-            if self._current_search_index >= 0
-            else 0
-        )
-        suffix = "+" if self._search_results_truncated else ""
-        self.search_counter.setText(f"{current}/{total}{suffix}")
-
-    def _update_search_counter_from_cursor(self) -> None:
-        cursor = self.editor.textCursor()
-        pair = (cursor.selectionStart(), cursor.selectionEnd())
-        try:
-            self._current_search_index = self._search_matches.index(pair)
-        except ValueError:
-            self._current_search_index = -1
-        self._update_search_counter()
-
-    def clear_search(self) -> None:
-        self.find_input.clear()
-        self._search_matches = []
+        self._search_match_starts = []
+        self._search_match_ends = []
         self._current_search_index = -1
         self._search_results_truncated = False
         self.editor.clear_search_selections()
         self._update_search_counter()
+
+    def _schedule_search_refresh(self, *, preserve_position: bool) -> None:
+        if not self._search_query():
+            self._search_refresh_timer.stop()
+            self._pending_search_preserve_position = False
+            self._reset_search_matches()
+            return
+        if self._search_refresh_timer.isActive():
+            self._pending_search_preserve_position = (
+                self._pending_search_preserve_position and preserve_position
+            )
+        else:
+            self._pending_search_preserve_position = preserve_position
+        self._search_refresh_timer.start()
+
+    def _run_pending_search_refresh(self) -> None:
+        preserve = self._pending_search_preserve_position
+        self._pending_search_preserve_position = False
+        self._refresh_search_highlights(preserve_position=preserve)
+
+    def _refresh_search_highlights(self, *, preserve_position: bool = False) -> None:
+        self._search_refresh_timer.stop()
+        self._pending_search_preserve_position = False
+        query = self._search_query()
+        if not query:
+            self._reset_search_matches()
+            return
+
+        old_position = None
+        if preserve_position and 0 <= self._current_search_index < len(
+            self._search_matches
+        ):
+            old_position = self._search_matches[self._current_search_index][0]
+
+        try:
+            text = self.editor.toPlainText()
+            flags = 0 if self.case_sensitive.isChecked() else re.IGNORECASE
+            pattern = re.compile(re.escape(query), flags)
+            matches: list[tuple[int, int]] = []
+            self._search_results_truncated = False
+            offsets = Utf16Offsets(text)
+            for match in pattern.finditer(text):
+                if len(matches) >= self.MAX_SEARCH_MATCHES:
+                    self._search_results_truncated = True
+                    break
+                start, end = match.span()
+                matches.append((offsets.to_qt(start), offsets.to_qt(end)))
+            self._search_matches = matches
+            self._search_match_starts = [start for start, _end in matches]
+            self._search_match_ends = [end for _start, end in matches]
+        except MemoryError:
+            self._reset_search_matches()
+            self.status_message.emit("Insufficient memory to refresh search matches.")
+            return
+
+        if not matches:
+            self._current_search_index = -1
+        elif old_position is not None:
+            insertion = bisect.bisect_left(self._search_match_starts, old_position)
+            candidates = [
+                index
+                for index in (insertion - 1, insertion)
+                if 0 <= index < len(matches)
+            ]
+            self._current_search_index = min(
+                candidates,
+                key=lambda index: abs(
+                    self._search_match_starts[index] - old_position
+                ),
+            )
+        elif not preserve_position or self._current_search_index >= len(matches):
+            self._current_search_index = -1
+
+        self._apply_search_highlights()
+        self._update_search_counter()
+
+    def _apply_search_highlights(self) -> None:
+        selections = []
+        palette = self.palette()
+        try:
+            for index, (start, end) in enumerate(self._search_matches):
+                selection = QTextEdit.ExtraSelection()
+                selection.cursor = QTextCursor(self.editor.document())
+                selection.cursor.setPosition(start)
+                selection.cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+                if index == self._current_search_index:
+                    selection.format.setBackground(palette.highlight())
+                    selection.format.setForeground(palette.highlightedText())
+                else:
+                    selection.format.setBackground(palette.alternateBase())
+                selections.append(selection)
+            self.editor.set_search_selections(selections)
+        except MemoryError:
+            self._reset_search_matches()
+            self.status_message.emit("Insufficient memory to highlight search matches.")
+            return
+
+    def _update_search_counter(self) -> None:
+        total = len(self._search_matches)
+        current = self._current_search_index + 1 if self._current_search_index >= 0 else 0
+        suffix = "+" if self._search_results_truncated else ""
+        label = f"{current}/{total}{suffix}"
+        self.search_counter.setText(label)
+
+    def _select_search_match(self, index: int) -> None:
+        if not (0 <= index < len(self._search_matches)):
+            return
+        self._current_search_index = index
+        start, end = self._search_matches[index]
+        cursor = QTextCursor(self.editor.document())
+        cursor.setPosition(start)
+        cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+        self.editor.setTextCursor(cursor)
+        self.editor.ensureCursorVisible()
+        self.editor.setFocus()
+        self._apply_search_highlights()
+        self._update_search_counter()
+
+    def clear_search(self) -> None:
+        self._search_refresh_timer.stop()
+        self._pending_search_preserve_position = False
+        self.find_input.blockSignals(True)
+        self.find_input.clear()
+        self.find_input.blockSignals(False)
+        self._reset_search_matches()
         self.editor.setFocus()
 
     def find_previous(self) -> bool:
-        text = self.find_input.text()
-        if not text:
+        if not self._search_query():
+            self.find_input.setFocus()
             return False
-        flags = QTextDocument.FindFlag.FindBackward
-        if self.case_sensitive.isChecked():
-            flags |= QTextDocument.FindFlag.FindCaseSensitively
-        found = self.editor.find(text, flags)
-        if not found:
-            cursor = self.editor.textCursor()
-            cursor.movePosition(QTextCursor.MoveOperation.End)
-            self.editor.setTextCursor(cursor)
-            found = self.editor.find(text, flags)
-            if found:
-                self.status_message.emit(f"Wrapped to bottom: found '{text}'")
-        if not found:
-            self.status_message.emit(f"Text not found: '{text}'")
-        self._update_search_counter_from_cursor()
-        return found
+        if self._search_refresh_timer.isActive() or not self._search_matches:
+            self._refresh_search_highlights(preserve_position=False)
+        if not self._search_matches:
+            self.status_message.emit("No matches found.")
+            return False
+        if self._current_search_index >= 0:
+            index = (self._current_search_index - 1) % len(self._search_matches)
+        else:
+            cursor_position = self.editor.textCursor().selectionStart()
+            index = bisect.bisect_right(
+                self._search_match_ends,
+                cursor_position,
+            ) - 1
+            if index < 0:
+                index = len(self._search_matches) - 1
+        self._select_search_match(index)
+        return True
 
     def show_properties_dialog(self) -> None:
         dialog = QDialog(self)
@@ -632,17 +748,34 @@ class EditorPage(QWidget):
         count, newline = max(((crlf, "\r\n"), (lf, "\n"), (cr, "\r")))
         return newline if count else "\n"
 
-    def load_from_disk(self, *, show_errors: bool = True) -> bool:
+    def load_from_disk(self, *, show_errors: bool = True, discard_recovery: bool = False) -> bool:
         """Load one stable regular Python file with bounded decoding."""
+        if self._recovery_text is not None and not discard_recovery:
+            if show_errors:
+                QMessageBox.warning(self, "Recovery Required", "Save Changes to write a recovery copy, or explicitly discard the recovery buffer.")
+            return False
         try:
             data, snapshot = read_regular_file(self.module.path, self.MAX_FILE_BYTES)
+            if (snapshot.state.is_symlink and self.module.loaded
+                    and (self.file_disk_snapshot is None
+                         or not self.file_disk_snapshot.state.is_symlink)):
+                raise FileStateChangedError("The original script path is now a symbolic link.")
             text, encoding, bom = self._decode_source(data)
             if self._looks_binary_text(text):
                 raise UnsupportedFileError("The file appears to contain binary control data.")
-            if len(text) > self.editor.MAX_DOCUMENT_CHARACTERS:
+            if utf16_length(text) > self.editor.MAX_DOCUMENT_CHARACTERS:
                 raise FileTooLargeError(
                     "The decoded document exceeds Python Lair's editor safety limit."
                 )
+            newline = self._detect_newline_style(text)
+            normalised = text.replace("\r\n", "\n").replace("\r", "\n")
+            # A reload must not discard the existing text if Qt reports a
+            # recoverable allocation failure while installing new content.
+            previous_text = (
+                self._recovery_text if self._recovery_text is not None
+                else self.editor.toPlainText() if self.module.loaded else None
+            )
+            previous_modified = self.editor.is_modified
         except FileTooLargeError as error:
             if show_errors:
                 QMessageBox.warning(self, "File Too Large", str(error))
@@ -673,16 +806,45 @@ class EditorPage(QWidget):
             self.status_message.emit(f"Could not load {self.module.filename}: {error}")
             return False
 
-        newline = self._detect_newline_style(text)
-        normalised = text.replace("\r\n", "\n").replace("\r", "\n")
         self._ignore_document_signal = True
         try:
             self.editor.load_text(normalised)
             self.editor.document().clearUndoRedoStacks()
             self.editor.mark_clean()
+        except MemoryError:
+            if previous_text is not None:
+                try:
+                    if self.editor.toPlainText() != previous_text:
+                        self.editor.load_text(previous_text)
+                    self.editor.document().setModified(previous_modified)
+                except MemoryError:
+                    # If Qt cannot even restore the old text, retain the
+                    # original Python buffer for Save Copy rather than saving
+                    # a potentially partial document.
+                    self._recovery_text = previous_text
+                    self.editor.set_view_only(True)
+                    self.editor.document().setModified(True)
+                    self.repository.set_dirty(self.module.path, True)
+                    self.external_label.setText(
+                        "The original editor contents are held for recovery. "
+                        "Use Save Changes to save a separate recovery copy."
+                    )
+                    self.external_banner.show()
+                    self._sync_mutation_actions()
+            if show_errors:
+                QMessageBox.critical(
+                    self, "File Too Large",
+                    "The decoded file is too large to load safely. "
+                    + ("The original text is retained for Save Copy." if self._recovery_text is not None else ""),
+                )
+            self.status_message.emit(f"Could not load {self.module.filename}: insufficient memory")
+            return False
         finally:
             self._ignore_document_signal = False
 
+        if self._recovery_text is not None:
+            self._recovery_text = None
+            self.editor.set_view_only(self.view_only)
         self.file_encoding = encoding
         self.file_bom = bom
         self.file_newline = newline
@@ -691,60 +853,114 @@ class EditorPage(QWidget):
         self._external_change_pending = False
         self.external_banner.hide()
         self.module.loaded = True
+        was_missing = self.module.scan_missing
+        self.module.scan_missing = False
         self.module.modified = snapshot.state.mtime_ns / 1_000_000_000
         self.module.size = snapshot.state.size
         self.module.executable = bool(snapshot.state.target_mode & 0o111)
         self.repository.set_dirty(self.module.path, False)
+        if was_missing:
+            self.repository.module_changed.emit(self.module)
         self._refresh_header()
+        self._sync_mutation_actions()
         self._update_cursor_position()
         self._refresh_search_highlights()
-        self.encoding_status_label.setText(self.file_encoding.upper())
+        self.encoding_status_label.setText(self.file_encoding.upper() + (" BOM" if self.file_bom else ""))
         self.status_message.emit(f"Loaded {self.module.filename}")
         return True
 
-    def save_to_disk(self) -> bool:
-        """Safely save while preserving encoding, newline style and file mode."""
-        expected = self.file_disk_snapshot
-        if self._external_change_pending and self.editor.is_modified:
-            try:
-                _disk_data, current = read_regular_file(
-                    self.module.path, self.MAX_FILE_BYTES
-                )
-            except FileNotFoundError:
-                current = None
-            except OSError as error:
-                QMessageBox.warning(
-                    self,
-                    "File Check Failed",
-                    f"Python Lair could not verify the file before saving:\n\n{error}",
-                )
-                return False
+    @staticmethod
+    def _default_created_file_mode() -> int:
+        # Same umask-aware default as Sheepy Pad.
+        if sys.platform == "win32":
+            return 0o666
+        current_umask = os.umask(0)
+        os.umask(current_umask)
+        return 0o666 & ~current_umask
 
-            if current != expected:
-                response = QMessageBox.question(
-                    self,
-                    "File Changed Externally",
-                    "The file changed on disk. Saving now will replace that external "
-                    "version with the text currently in this editor. Continue?",
-                    QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Cancel,
-                    QMessageBox.StandardButton.Cancel,
-                )
-                if response != QMessageBox.StandardButton.Save:
-                    return False
-                expected = current
-
-        content = self.editor.toPlainText()
-        if self.file_newline != "\n":
-            content = content.replace("\n", self.file_newline)
+    def _current_disk_snapshot(self, path: Path) -> FileSnapshot | None:
+        """Compare content and identity, treating only a truly absent path as new."""
         try:
+            _data, snapshot = read_regular_file(path, self.MAX_FILE_BYTES)
+        except FileNotFoundError:
+            if path_lexists(path):
+                raise FileStateChangedError("The existing path could not be verified.")
+            return None
+        return snapshot
+
+    def _external_change_action(self) -> tuple[str, FileSnapshot | None]:
+        """Sheepy-derived save preflight, with a non-retargeting Save Copy."""
+        try:
+            current = self._current_disk_snapshot(self.module.path)
+            if (current is not None and current.state.is_symlink
+                    and (self.file_disk_snapshot is None
+                         or not self.file_disk_snapshot.state.is_symlink)):
+                raise FileStateChangedError("The original script path is now a symbolic link.")
+        except (OSError, MemoryError) as error:
+            current = None
+            message = f"Python Lair could not verify the file before saving:\n\n{error}"
+            verified = False
+        else:
+            verified = True
+            if current is not None and current == self.file_disk_snapshot:
+                return "overwrite", current
+            message = (
+                "This file changed on disk after Python Lair opened or saved it."
+                if current is not None else
+                "This file is no longer present at its original location."
+            )
+        dialog = QMessageBox(self)
+        dialog.setIcon(QMessageBox.Icon.Warning)
+        dialog.setWindowTitle("File Changed on Disk" if verified else "File Check Failed")
+        dialog.setText(message)
+        dialog.setInformativeText(
+            "Reload discards editor changes. Save Copy writes a separate file and keeps this buffer. "
+            "Overwrite replaces the disk version (or recreates a missing file)."
+            if verified else
+            "Save Copy writes a separate file. The original file and editor buffer are left untouched."
+        )
+        reload_button = (
+            dialog.addButton("Reload", QMessageBox.ButtonRole.AcceptRole)
+            if verified and current is not None else None
+        )
+        copy_button = dialog.addButton("Save Copy", QMessageBox.ButtonRole.ActionRole)
+        overwrite_button = (
+            dialog.addButton(
+                "Overwrite" if current is not None else "Recreate",
+                QMessageBox.ButtonRole.DestructiveRole,
+            ) if verified else None
+        )
+        cancel_button = dialog.addButton(QMessageBox.StandardButton.Cancel)
+        dialog.setDefaultButton(cancel_button)
+        dialog.exec()
+        clicked = dialog.clickedButton()
+        if reload_button is not None and clicked is reload_button:
+            return "reload", current
+        if clicked is copy_button:
+            return "copy", current
+        if overwrite_button is not None and clicked is overwrite_button:
+            return "overwrite", current
+        return "cancel", current
+
+    def _editor_payload(self) -> bytes | None:
+        """Encode without changing the buffer or existing on-disk format."""
+        try:
+            content = (
+                self._recovery_text if self._recovery_text is not None
+                else self.editor.toPlainText()
+            )
+            if self.file_newline != "\n":
+                content = content.replace("\n", self.file_newline)
             payload = self.file_bom + content.encode(self.file_encoding, errors="strict")
         except UnicodeEncodeError as error:
             QMessageBox.critical(
-                self,
-                "Encoding Error",
+                self, "Encoding Error",
                 f"The edited text cannot be represented as {self.file_encoding}:\n\n{error}",
             )
-            return False
+            return None
+        except MemoryError:
+            QMessageBox.warning(self, "Save Cancelled", "Insufficient memory to encode this document.")
+            return None
         if len(payload) > self.MAX_FILE_BYTES:
             message = (
                 f"The file exceeds Python Lair's "
@@ -752,27 +968,72 @@ class EditorPage(QWidget):
             )
             QMessageBox.warning(self, "Save Cancelled", message)
             self.status_message.emit(message)
-            return False
+            return None
+        return payload
 
+    def _save_copy(self) -> bool:
+        """Save a new Python recovery file, never overwriting or retargeting."""
+        parent = self.module.path.parent
+        if not parent.is_dir():
+            parent = Path.home()
+        suggested = parent / f"{self.module.path.stem}-recovered.py"
+        selected, _filter = QFileDialog.getSaveFileName(
+            self, "Save Copy", str(suggested), "Python files (*.py)",
+            options=QFileDialog.Option.DontConfirmOverwrite,
+        )
+        if not selected:
+            return False
+        path = absolute_user_path(selected)
+        if not path.suffix:
+            path = path.with_suffix(".py")
+        if path.suffix.casefold() != ".py":
+            QMessageBox.warning(self, "Save Copy Cancelled", "Choose a filename ending in .py.")
+            return False
+        try:
+            if path == self.module.path or path.resolve(strict=False) == self.module.path.resolve(strict=False):
+                QMessageBox.warning(self, "Save Copy Cancelled", "Choose a different filename.")
+                return False
+        except (OSError, RuntimeError) as error:
+            QMessageBox.warning(self, "Save Copy Cancelled", str(error))
+            return False
+        payload = self._editor_payload()
+        if payload is None or not self._write_payload(path, payload, None):
+            return False
+        try:
+            snapshot = self._current_disk_snapshot(path)
+            if snapshot is None or snapshot.digest != hashlib.sha256(payload).hexdigest():
+                raise FileStateChangedError("The recovery copy changed after writing.")
+        except (OSError, MemoryError) as error:
+            QMessageBox.warning(self, "Copy Verification Failed", str(error))
+            return False
+        self.status_message.emit(f"Saved copy to {path}; original editor remains unchanged.")
+        QMessageBox.information(
+            self, "Copy Saved",
+            f"Saved a separate copy to:\n{path}\n\nThe original editor has not been retargeted or marked saved.",
+        )
+        return True
+
+    def _write_payload(self, path: Path, payload: bytes, expected: FileSnapshot | None) -> bool:
+        """Use the existing atomic-save mechanism for a verified path."""
         temporary: Path | None = None
         descriptor: int | None = None
         try:
             if expected is None:
-                if self.module.path.exists() or self.module.path.is_symlink():
+                if path_lexists(path):
                     raise FileStateChangedError(
                         "A file appeared at the save location. Saving was cancelled."
                     )
-                write_path = self.module.path
-                existing_mode = 0o666
+                write_path = path
+                existing_mode = self._default_created_file_mode()
             else:
-                if current_file_state(self.module.path) != expected.state:
+                if current_file_state(path) != expected.state:
                     raise FileStateChangedError(
                         "The file changed again before Python Lair could save it."
                     )
                 write_path = (
-                    validated_symlink_target(self.module.path, expected.state)
+                    validated_symlink_target(path, expected.state)
                     if expected.state.is_symlink
-                    else self.module.path
+                    else path
                 )
                 existing_mode = expected.state.target_mode & 0o7777
 
@@ -795,12 +1056,15 @@ class EditorPage(QWidget):
                 install_new_file_from_temp(temporary, write_path)
                 temporary = None
             else:
-                if current_file_state(self.module.path) != expected.state:
+                # Re-read the digest as well as identity after preparing
+                # the temporary file. A second external edit invalidates
+                # the user's earlier overwrite decision.
+                if self._current_disk_snapshot(path) != expected:
                     raise FileStateChangedError(
                         "The file changed again before Python Lair could replace it."
                     )
                 if expected.state.is_symlink and validated_symlink_target(
-                    self.module.path, expected.state
+                    path, expected.state
                 ) != write_path:
                     raise FileStateChangedError(
                         "The symbolic-link target changed before replacement."
@@ -811,7 +1075,7 @@ class EditorPage(QWidget):
         except FileStateChangedError as error:
             QMessageBox.warning(self, "Save Cancelled", str(error))
             return False
-        except OSError as error:
+        except (OSError, MemoryError) as error:
             QMessageBox.critical(self, "Save Failed", str(error))
             self.status_message.emit(f"Could not save {self.module.filename}: {error}")
             return False
@@ -827,17 +1091,44 @@ class EditorPage(QWidget):
                 except OSError:
                     pass
 
+        return True
+
+    def save_to_disk(self) -> bool:
+        """Safely save after verifying the complete on-disk snapshot."""
+        if self._recovery_text is not None:
+            # Do not represent a partially restored Qt buffer as saved.
+            self._save_copy()
+            return False
+        action, expected = self._external_change_action()
+        if action == "reload":
+            self.load_from_disk()
+            return False
+        if action == "copy":
+            self._save_copy()
+            return False
+        if action != "overwrite":
+            return False
+        payload = self._editor_payload()
+        if payload is None or not self._write_payload(self.module.path, payload, expected):
+            return False
+
         try:
-            snapshot = snapshot_from_payload(self.module.path, payload)
-            stat_result = self.module.path.stat()
-            self.file_disk_snapshot = snapshot
-            self._loaded_mtime_ns = snapshot.state.mtime_ns
-            self.module.modified = stat_result.st_mtime
-            self.module.size = stat_result.st_size
-            self.module.executable = bool(stat_result.st_mode & 0o111)
-        except OSError:
-            self.file_disk_snapshot = None
-            self._loaded_mtime_ns = None
+            snapshot = self._current_disk_snapshot(self.module.path)
+            if snapshot is None or snapshot.digest != hashlib.sha256(payload).hexdigest():
+                raise FileStateChangedError("The disk contents changed immediately after saving.")
+        except (OSError, MemoryError) as error:
+            # The write was attempted, but we cannot confirm that the disk
+            # still matches the editor. Do not mark the buffer saved.
+            self._external_change_pending = True
+            self.external_label.setText("The saved file could not be verified. Your editor contents are retained.")
+            self.external_banner.show()
+            QMessageBox.warning(self, "Save Verification Failed", str(error))
+            return False
+        self.file_disk_snapshot = snapshot
+        self._loaded_mtime_ns = snapshot.state.mtime_ns
+        self.module.modified = snapshot.state.mtime_ns / 1_000_000_000
+        self.module.size = snapshot.state.size
+        self.module.executable = bool(snapshot.state.target_mode & 0o111)
 
         self._ignore_document_signal = True
         try:
@@ -846,6 +1137,7 @@ class EditorPage(QWidget):
             self._ignore_document_signal = False
 
         self._external_change_pending = False
+        self.module.scan_missing = False
         self.external_banner.hide()
         self.repository.set_dirty(self.module.path, False)
         self.repository.module_changed.emit(self.module)
@@ -854,8 +1146,113 @@ class EditorPage(QWidget):
         self.status_message.emit(f"Saved {self.module.filename}")
         return True
 
-    def confirm_reload(self) -> None:
+    def _script_action_unavailable(self, message: str) -> bool:
+        QMessageBox.warning(self, "Script Unavailable", message)
+        self.status_message.emit(message)
+        return False
+
+    def prepare_saved_script_action(self) -> bool:
+        """Save a modified, available editor before a disk-consuming action."""
+        path = self.module.path
+        if self._recovery_text is not None:
+            return self._script_action_unavailable(
+                "Save a recovery copy or explicitly discard the recovery buffer first."
+            )
+        if not self.module.loaded or self.file_disk_snapshot is None:
+            return self._script_action_unavailable("The editor has no verified loaded script.")
+        if self.repository.get(path) is not self.module:
+            return self._script_action_unavailable("The selected script is no longer available.")
         if self.editor.is_modified:
+            # Execution is not an implicit recovery/recreate operation. A
+            # missing or unreadable script must be recovered via Save first.
+            try:
+                current_file_state(path)
+            except (OSError, MemoryError) as error:
+                return self._script_action_unavailable(f"The script could not be opened: {error}")
+            if not self.save_to_disk():
+                # Cancel, Reload, Save Copy or failed verification all abort
+                # this invocation, exactly as the established Save contract.
+                return False
+        if (self.module.path != path or self.repository.get(path) is not self.module
+                or not self.module.loaded or self.file_disk_snapshot is None
+                or self.editor.is_modified or self._recovery_text is not None):
+            return self._script_action_unavailable("The selected editor changed during preparation.")
+        return True
+
+    def _script_action_snapshot(self, path: Path) -> FileSnapshot | None:
+        """Read the bounded SHA-256 snapshot; never adopt an unverified baseline."""
+        try:
+            snapshot = self._current_disk_snapshot(path)
+            if snapshot is None:
+                raise FileNotFoundError("The script no longer exists.")
+            if (snapshot.state.is_symlink and
+                    (self.file_disk_snapshot is None or not self.file_disk_snapshot.state.is_symlink)):
+                raise FileStateChangedError("The original script path is now a symbolic link.")
+            return snapshot
+        except (OSError, MemoryError) as error:
+            self._script_action_unavailable(f"The script could not be verified: {error}")
+            return None
+
+    def prepare_script_action(self) -> bool:
+        """Sheepy-style run/check preflight for the currently loaded script."""
+        path = self.module.path
+        if not self.prepare_saved_script_action():
+            return False
+        current = self._script_action_snapshot(path)
+        if current is None:
+            return False
+        if current == self.file_disk_snapshot:
+            return True
+
+        # A clean buffer can still be stale (including same-size/mtime changes).
+        # Keeping the displayed version or hiding the banner is not permission
+        # to execute different disk contents.
+        self._external_change_pending = True
+        self.external_label.setText("This file changed on disk after it was opened.")
+        self.external_banner.show()
+        response = QMessageBox.question(
+            self, "File Changed on Disk",
+            "The script changed on disk after Python Lair loaded it. "
+            "Reload the disk version before continuing?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if response != QMessageBox.StandardButton.Yes:
+            return False
+        if (self.module.path != path or self.repository.get(path) is not self.module
+                or self.editor.is_modified or self._recovery_text is not None):
+            return self._script_action_unavailable("The selected editor changed during confirmation.")
+        if not self.load_from_disk():
+            return False
+        # The dialog and loader can yield to other events. Verify the *loaded*
+        # snapshot again rather than allowing another external change to run.
+        if (self.module.path != path or self.repository.get(path) is not self.module
+                or not self.module.loaded or self.editor.is_modified
+                or self._recovery_text is not None or self.file_disk_snapshot is None):
+            return self._script_action_unavailable("The selected editor changed during reload.")
+        current = self._script_action_snapshot(path)
+        if current is None:
+            return False
+        if current != self.file_disk_snapshot:
+            self._external_change_pending = True
+            self.external_label.setText("The script changed again during preparation. Reload it before continuing.")
+            self.external_banner.show()
+            return self._script_action_unavailable("The script changed again during preparation.")
+        return True
+
+    def confirm_reload(self) -> None:
+        if self.module.scan_missing:
+            answer = QMessageBox.question(
+                self, "Close Unavailable Editor",
+                "Discard any unsaved changes and close this unavailable editor? "
+                "No file will be deleted from disk.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer == QMessageBox.StandardButton.Yes:
+                self.discard_unavailable_requested.emit(self.module)
+            return
+        if self.editor.is_modified or self._recovery_text is not None:
             response = QMessageBox.question(
                 self,
                 "Discard Changes",
@@ -865,89 +1262,96 @@ class EditorPage(QWidget):
             )
             if response != QMessageBox.StandardButton.Yes:
                 return
-        self.load_from_disk()
+        self.load_from_disk(discard_recovery=True)
 
     def find_next(self) -> bool:
-        text = self.find_input.text()
-        if not text:
+        if not self._search_query():
+            self.find_input.setFocus()
             return False
-
-        flags = QTextDocument.FindFlag(0)
-        if self.case_sensitive.isChecked():
-            flags |= QTextDocument.FindFlag.FindCaseSensitively
-
-        found = self.editor.find(text, flags)
-        if not found:
-            cursor = self.editor.textCursor()
-            cursor.movePosition(QTextCursor.MoveOperation.Start)
-            self.editor.setTextCursor(cursor)
-            found = self.editor.find(text, flags)
-            if found:
-                self.status_message.emit(f"Wrapped to top: found '{text}'")
-
-        if not found:
-            self.status_message.emit(f"Text not found: '{text}'")
+        if self._search_refresh_timer.isActive() or not self._search_matches:
+            self._refresh_search_highlights(preserve_position=False)
+        if not self._search_matches:
+            self.status_message.emit("No matches found.")
+            return False
+        if self._current_search_index >= 0:
+            next_index = (self._current_search_index + 1) % len(self._search_matches)
         else:
-            self._last_find_text = text
-        return found
+            cursor_position = self.editor.textCursor().selectionEnd()
+            next_index = bisect.bisect_left(
+                self._search_match_starts,
+                cursor_position,
+            )
+            if next_index >= len(self._search_matches):
+                next_index = 0
+        self._select_search_match(next_index)
+        return True
 
     def replace_current(self) -> bool:
-        if self.view_only:
+        if self.view_only or self._recovery_text is not None or self.editor.isReadOnly():
             self.show_view_only_edit_prompt()
             return False
+        query = self._search_query()
+        if not query:
+            return False
         cursor = self.editor.textCursor()
-        wanted = self.find_input.text()
-        selected = cursor.selectedText()
-        matches = selected == wanted
-        if not self.case_sensitive.isChecked():
-            matches = selected.casefold() == wanted.casefold()
+        selected = cursor.selectedText().replace("\u2029", "\n")
+        flags = 0 if self.case_sensitive.isChecked() else re.IGNORECASE
+        if re.fullmatch(re.escape(query), selected, flags) is None:
+            if not self.find_next():
+                return False
+            cursor = self.editor.textCursor()
+        replacement = self.replace_input.text()
+        resulting_size = (
+            max(0, self.editor.document().characterCount() - 1)
+            - (cursor.selectionEnd() - cursor.selectionStart())
+            + utf16_length(replacement)
+        )
+        if resulting_size > self.editor.MAX_DOCUMENT_CHARACTERS:
+            self.status_message.emit(
+                "The replacement would exceed Python Lair's document safety limit."
+            )
+            return False
+        cursor.insertText(replacement)
+        self.editor.setTextCursor(cursor)
+        self._refresh_search_highlights(preserve_position=False)
+        self.find_next()
+        return True
 
-        if wanted and matches:
-            replacement = self.replace_input.text()
-            document_length = max(0, self.editor.document().characterCount() - 1)
-            selected_length = abs(cursor.selectionEnd() - cursor.selectionStart())
-            if (
-                document_length - selected_length + len(replacement)
-                > self.editor.MAX_DOCUMENT_CHARACTERS
-            ):
+    def replace_all(self) -> int:
+        if self.view_only or self._recovery_text is not None or self.editor.isReadOnly():
+            self.show_view_only_edit_prompt()
+            return 0
+        query = self._search_query()
+        if not query:
+            return 0
+        replacement = self.replace_input.text()
+        try:
+            flags = 0 if self.case_sensitive.isChecked() else re.IGNORECASE
+            pattern = re.compile(re.escape(query), flags)
+            current = self.editor.toPlainText()
+            count = sum(1 for _match in pattern.finditer(current))
+            if not count:
+                self.status_message.emit("No matches found.")
+                return 0
+            estimated_size = (
+                utf16_length(current)
+                + count * (utf16_length(replacement) - utf16_length(query))
+            )
+            if estimated_size > self.editor.MAX_DOCUMENT_CHARACTERS:
                 self.status_message.emit(
                     "The replacement would exceed Python Lair's document safety limit."
                 )
-                return False
-            cursor.insertText(replacement)
-            self.editor.setTextCursor(cursor)
-            self._refresh_search_highlights()
-            self.find_next()
-            return True
-        return self.find_next()
-
-    def replace_all(self) -> int:
-        if self.view_only:
-            self.show_view_only_edit_prompt()
+                return 0
+            result, count = pattern.subn(lambda _match: replacement, current)
+        except MemoryError:
+            self.status_message.emit("Insufficient memory to replace all; the editor was not changed.")
             return 0
-        wanted = self.find_input.text()
-        if not wanted:
-            return 0
-
-        replacement = self.replace_input.text()
-        source = self.editor.toPlainText()
-        if self.case_sensitive.isChecked():
-            count = source.count(wanted)
-            result = source.replace(wanted, replacement)
-        else:
-            import re
-            pattern = re.compile(re.escape(wanted), re.IGNORECASE)
-            result, count = pattern.subn(lambda _match: replacement, source)
-
         if count:
-            # Use the same hardened full-document path as large Paste. This
-            # avoids bypassing the bracket/highlighter safeguards.
             if not self.editor.replace_document_text(result):
                 return 0
-            self._refresh_search_highlights()
-            self.status_message.emit(f"Replaced {count} occurrence(s)")
-        else:
-            self.status_message.emit(f"Text not found: '{wanted}'")
+            self._refresh_search_highlights(preserve_position=False)
+            suffix = "es" if count != 1 else ""
+            self.status_message.emit(f"Replaced {count:,} match{suffix}.")
         return count
 
     def show_go_to_line(self) -> None:
@@ -964,7 +1368,7 @@ class EditorPage(QWidget):
 
     def can_close(self) -> bool:
         """Ask whether an unsaved page may be closed."""
-        if not self.editor.is_modified:
+        if not self.editor.is_modified and self._recovery_text is None:
             return True
 
         box = QMessageBox(self)
@@ -988,23 +1392,44 @@ class EditorPage(QWidget):
     def _on_modification_changed(self, modified: bool) -> None:
         if self._ignore_document_signal:
             return
-        self.repository.set_dirty(self.module.path, modified)
+        self.repository.set_dirty(self.module.path, modified or self._recovery_text is not None)
         self._refresh_header()
+
+    def adopt_owned_file_snapshot(self, before: FileSnapshot, after: FileSnapshot | None) -> None:
+        """Rebase disk state after a verified application-owned operation."""
+        if before == self.file_disk_snapshot and after is not None:
+            self.file_disk_snapshot = after
+            self._loaded_mtime_ns = after.state.mtime_ns
+            self._external_change_pending = False
+            self.external_banner.hide()
+        else:
+            # A completed filesystem operation is not proof of unchanged bytes.
+            # Keep the old baseline and let the normal Save conflict path decide.
+            self._external_change_pending = True
+            self.external_label.setText("The script could not be verified after the file operation. "
+                                        "Save Changes to resolve the disk conflict.")
+            self.external_banner.show()
 
     def _on_module_path_changed(self, changed: Module, _old_path: Path) -> None:
         if changed is not self.module:
             return
         self._refresh_header()
-        try:
-            self._loaded_mtime_ns = self.module.path.stat().st_mtime_ns
-        except OSError:
-            self._loaded_mtime_ns = None
 
     def _on_repository_module_changed(self, changed: Module) -> None:
         if changed is not self.module and changed.path != self.module.path:
             return
 
         self._refresh_header()
+        if self.module.scan_missing:
+            self._external_change_pending = True
+            self.external_label.setText(
+                "This script is unavailable in the latest workspace scan. "
+                "Your editor contents are retained. Save Changes to recover them, "
+                "or Cancel Changes to close the editor."
+            )
+            self.external_banner.show()
+            return
+        self.external_label.setText("This file changed on disk after it was opened.")
         try:
             disk_mtime_ns = self.module.path.stat().st_mtime_ns
         except OSError:
@@ -1019,7 +1444,7 @@ class EditorPage(QWidget):
             self.external_banner.show()
 
     def _reload_external_change(self) -> None:
-        if self.editor.is_modified:
+        if self.editor.is_modified or self._recovery_text is not None:
             response = QMessageBox.question(
                 self,
                 "Discard Editor Changes",
@@ -1029,29 +1454,23 @@ class EditorPage(QWidget):
             )
             if response != QMessageBox.StandardButton.Yes:
                 return
-        self.load_from_disk()
+        self.load_from_disk(discard_recovery=True)
 
     def _keep_editor_version(self) -> None:
-        try:
-            _payload, snapshot = read_regular_file(
-                self.module.path, self.MAX_FILE_BYTES
-            )
-            self.file_disk_snapshot = snapshot
-            self._loaded_mtime_ns = snapshot.state.mtime_ns
-        except OSError:
-            self.file_disk_snapshot = None
-            self._loaded_mtime_ns = None
-        self._external_change_pending = False
-        self.external_banner.hide()
-        self.status_message.emit("Keeping the editor version; save to overwrite disk")
+        # Keeping the buffer is not permission to replace a disk version.
+        # Save still performs the full digest comparison and asks explicitly.
+        if not self.module.scan_missing:
+            self.external_banner.hide()
+        self.status_message.emit("Keeping the editor version; save to resolve the disk conflict")
 
     def _refresh_header(self) -> None:
         dirty = " [Unsaved]" if self.module.dirty else ""
         running = " [Running]" if self.module.running else ""
+        missing = " [Unavailable]" if self.module.scan_missing else ""
         display_name = escape(self.module.display_name)
         path_text = escape(str(self.module.path))
         self.title_label.setText(
-            f"<h2>{display_name}{dirty}{running}</h2>"
+            f"<h2>{display_name}{dirty}{running}{missing}</h2>"
             f"{path_text}"
         )
         self.executable_action.setText(
